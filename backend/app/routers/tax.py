@@ -15,7 +15,9 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.analysis.tax_calculator import FxBook, _dedupe_cashflows, build_tax_report, effective_execution_quantity
+from app.analysis.tax_calculator import (
+    FxBook, _dedupe_cashflows, build_tax_report, dividend_flow_kind, dividend_symbol, effective_execution_quantity,
+)
 from app.analysis.fx_rates import fetch_and_store_fx_rates
 from app.collectors.tax_collector import TaxCollector
 from app.config import get_settings
@@ -416,18 +418,16 @@ def _cashflow_out(row: TaxCashFlow) -> dict:
 def _dividend_raw_rows(cashflows: list[TaxCashFlow], fx: FxBook, tax_rate_date: date) -> list[dict]:
     rows = []
     for row in _dedupe_cashflows(cashflows):
-        label = f"{row.transaction_flow_name} {row.description or ''}".lower()
-        if not any(token in label for token in ["dividend", "股息", "分红", "派息"]):
+        kind = dividend_flow_kind(row)
+        if kind is None:
             continue
-        is_exempt = "withholding exempt" in label or "预扣豁免" in label
-        is_tax = not is_exempt and any(token in label for token in ["withholding tax", "dividend tax", "withheld", "股息税", "预扣税"])
         amount = Decimal(str(row.balance))
         amount_cny = abs(amount) * fx.rate(row.currency, tax_rate_date)
         rows.append(
             {
                 "business_time": row.business_time,
-                "symbol": _symbol_from_dividend_description(row.description) or row.symbol or "",
-                "kind": "tax" if is_tax else "income",
+                "symbol": dividend_symbol(row),
+                "kind": kind,
                 "amount": str(amount),
                 "currency": row.currency,
                 "cny_amount": str(amount_cny.quantize(Decimal("0.01"))),
@@ -437,17 +437,6 @@ def _dividend_raw_rows(cashflows: list[TaxCashFlow], fx: FxBook, tax_rate_date: 
         )
     rows.sort(key=lambda item: item["business_time"], reverse=True)
     return rows
-
-
-def _symbol_from_dividend_description(description: str | None) -> str:
-    text = description or ""
-    match = re.search(r"\b([A-Z0-9.]+(?:\.[A-Z]{2})?)\s+(?:Cash Dividend|Payment in Lieu of Dividend)", text)
-    if match:
-        return match.group(1)
-    match = re.search(r"\b([A-Z0-9.]+)\([^)]*\)\s+Payment in Lieu of Dividend", text)
-    if match:
-        return match.group(1)
-    return ""
 
 
 def _fx_out(row: TaxFxRate) -> dict:

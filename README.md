@@ -31,6 +31,7 @@ TSLA K 线数据通过长桥 OpenAPI 获取，需在 [长桥开放平台](https:
 | `LONGBRIDGE_APP_KEY` | - | 开发者 App Key |
 | `LONGBRIDGE_APP_SECRET` | - | 开发者 App Secret |
 | `LONGBRIDGE_ACCESS_TOKEN` | - | 用户 Access Token |
+| `LONGBRIDGE_TAX_OAUTH_CLIENT_ID` | - | 可选。税务采集复用运行用户已保存的长桥 OAuth 授权 |
 | `LONGBRIDGE_TAX_START_YEAR` | `2019` | 境外证券税务流水采集起始年份 |
 | `LONGBRIDGE_TAX_SYMBOLS` | - | 税务采集标的，逗号分隔；空值表示按 Longbridge 返回范围采集 |
 | `LONGBRIDGE_TAX_REQUEST_INTERVAL_SECONDS` | `0.6` | 税务采集普通交易接口最小请求间隔 |
@@ -39,6 +40,8 @@ TSLA K 线数据通过长桥 OpenAPI 获取，需在 [长桥开放平台](https:
 | `LONGBRIDGE_TAX_BACKOFF_SECONDS` | `3.0` | 限频重试的初始退避秒数，后续指数增长 |
 | `LONGBRIDGE_TAX_CACHE_ENABLED` | `true` | 是否优先读取本地 Longbridge 税务 JSONL 缓存 |
 | `LONGBRIDGE_TAX_CACHE_DIR` | `.cache/longbridge_tax_sdk` | 本地税务 SDK 缓存目录 |
+
+使用 OAuth 时，先以运行后端的系统用户执行 `longbridge login`。将 OAuth Client ID（`~/.longbridge/openapi/tokens/` 下对应的文件名）配置为 `LONGBRIDGE_TAX_OAUTH_CLIENT_ID`。留空时使用原有 API Key 配置。CRS Tax 页面按所选年份更新数据。当年采集会查询长桥，即使已经载入本地缓存。
 
 ### 采集配置
 
@@ -63,6 +66,8 @@ TSLA K 线数据通过长桥 OpenAPI 获取，需在 [长桥开放平台](https:
 - VIX：VIX 历史、风险状态，以及与 TSLA 日线收盘价的对比。
 - CRS Tax：基于 Longbridge 历史成交、订单费用、股息/税费流水和人民币汇率，估算中国税收居民个人境外证券所得年度个税。
 - Collect：手动或定时采集 TSLA 日 K 线和 VIX 数据。
+
+CRS Tax 单独列出未平仓的美股期权空头及其净权利金。买回平仓时，按平仓日期纳入已实现损益，并计入开仓和平仓费用。已经到期但缺少结算记录的空头标为待核对。股息同时显示原币净额，包含股息替代付款，并扣除长桥列出的股息税费。
 
 ### Longbridge 税务缓存工具
 

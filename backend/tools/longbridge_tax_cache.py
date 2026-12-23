@@ -323,15 +323,15 @@ def cache_dir(args: argparse.Namespace) -> Path:
 
 
 def sdk_config():
-    from app.longbridge_config import create_longbridge_config
+    from app.longbridge_config import get_longbridge_tax_config
 
     load_dotenv(ROOT / ".env")
     app_key = os.environ.get("LONGBRIDGE_APP_KEY", "")
     app_secret = os.environ.get("LONGBRIDGE_APP_SECRET", "")
     access_token = os.environ.get("LONGBRIDGE_ACCESS_TOKEN", "")
-    if not app_key or not app_secret or not access_token:
+    if not os.environ.get("LONGBRIDGE_TAX_OAUTH_CLIENT_ID") and not (app_key and app_secret and access_token):
         raise RuntimeError("Missing LONGBRIDGE_APP_KEY/LONGBRIDGE_APP_SECRET/LONGBRIDGE_ACCESS_TOKEN in backend/.env")
-    return create_longbridge_config(app_key=app_key, app_secret=app_secret, access_token=access_token)
+    return get_longbridge_tax_config()
 
 
 def fetch(args: argparse.Namespace) -> None:

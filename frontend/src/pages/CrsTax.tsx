@@ -52,7 +52,7 @@ function formatCollectError(message: string | null | undefined, tokenInvalidHint
 
 function isLongbridgeTokenInvalid(message: string | null | undefined): boolean {
   if (!message) return false;
-  return message.includes("401004") || message.toLowerCase().includes("token invalid");
+  return /401003|401004|token (?:expired|invalid)/i.test(message);
 }
 
 type CopyKey =
@@ -742,7 +742,7 @@ export function CrsTax() {
   }, [rawQuery.dataUpdatedAt, rawQuery.isFetching]);
 
   const collectMutation = useMutation({
-    mutationFn: () => triggerTaxCollect({ start_year: 2019, end_year: currentYear }),
+    mutationFn: () => triggerTaxCollect({ start_year: year, end_year: year }),
     onMutate: () => {
       setCollectStartedAt(Date.now());
       setCollectProgress(6);
@@ -1247,6 +1247,13 @@ export function CrsTax() {
             <SplitRow label={t("matchedSaleQty")} value={compactDecimal(best?.matched_sale_quantity)} />
             <SplitRow label={t("unmatchedSaleQty")} value={compactDecimal(best?.unmatched_sale_quantity)} />
             <SplitRow label={t("dividendIncome")} value={money(best?.dividend_income_cny)} />
+            {Object.entries(report?.dividends.cash_by_currency ?? {}).map(([currency, amounts]) => (
+              <SplitRow
+                key={currency}
+                label={lang === "zh" ? `股息净额 · ${currency}` : `Net dividends · ${currency}`}
+                value={compactDecimal(amounts.net)}
+              />
+            ))}
             <SplitRow label={t("dividendTax")} value={money(best?.dividend_tax_cny)} />
             <SplitRow label={t("foreignTaxPaid")} value={money(best?.foreign_tax_paid_cny)} />
             <SplitRow label={t("netTaxDue")} value={money(best?.tax_due_cny)} accent />
@@ -1275,6 +1282,23 @@ export function CrsTax() {
           </div>
         </GlassCard>
       </section>
+
+      {Boolean(report?.short_options?.length) && (
+        <GlassCard className="p-4">
+          <p className="font-heading text-xs font-semibold uppercase tracking-[0.2em] text-[var(--text-secondary)]">
+            {lang === "zh" ? "期权空头净权利金" : "Net premiums on unsettled short options"}
+          </p>
+          <div className="mt-4 space-y-3">
+            {report?.short_options?.map((position) => (
+              <SplitRow
+                key={position.symbol}
+                label={`${position.symbol} · ${compactDecimal(position.contracts)} ${lang === "zh" ? "张" : "contracts"} · ${position.expiry}${position.status === "settlement_pending" ? (lang === "zh" ? " · 到期待核对" : " · Expiry unverified") : ""}`}
+                value={`${compactDecimal(position.net_premium)} ${position.currency}`}
+              />
+            ))}
+          </div>
+        </GlassCard>
+      )}
 
       <section className="glass-card overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] p-4">

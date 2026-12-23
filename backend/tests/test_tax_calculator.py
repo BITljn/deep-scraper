@@ -219,6 +219,65 @@ def test_position_quantities_use_year_end_net_position_and_option_multiplier() -
     assert positions == {"ABC.US": Decimal("6")}
 
 
+def test_short_put_realizes_only_contracts_bought_back_in_report_year() -> None:
+    symbol = "NVDA270115P225000.US"
+    trades = [
+        _execution("open", "s1", symbol, "2025-12-30T10:00:00", "14.55", "2"),
+        _execution("cover", "b1", symbol, "2026-03-02T10:00:00", "6", "1"),
+    ]
+    orders = {
+        "s1": _order("s1", symbol, "Sell", "2"),
+        "b1": _order("b1", symbol, "Buy", "1"),
+    }
+    fees = {"s1": Decimal("4.14"), "b1": Decimal("1.50")}
+    positions: list[dict] = []
+    opened = _calculate_sales(trades, orders, fees, _fx(), 2025, "fifo", date(2026, 5, 31))
+    covered = _calculate_sales(
+        trades, orders, fees, _fx(), 2026, "fifo", date(2026, 12, 31), short_options=positions,
+    )
+    covered_at_test_rate = _calculate_sales(trades, orders, fees, _fx(), 2026, "fifo", date(2026, 5, 31))
+
+    assert opened == []
+    assert positions[0]["contracts"] == "1.00"
+    assert positions[0]["net_premium"] == "1452.93"
+    assert covered[0].realization == "buy_to_close"
+    sale = covered_at_test_rate[0]
+    assert sale.sell_trade_id == "cover"
+    assert sale.matches[0]["buy_trade_id"] == "open"
+    assert sale.proceeds_cny == Decimal("10461.096")
+    assert sale.cost_cny == Decimal("4330.80")
+    assert sale.gain_cny == Decimal("6130.296")
+
+
+def test_short_cover_can_flip_to_a_long_option_position() -> None:
+    symbol = "NVDA270115P225000.US"
+    trades = [
+        _execution("s1", "s1", symbol, "2026-01-02", "10", "1"),
+        _execution("b1", "b1", symbol, "2026-01-03", "5", "2"),
+        _execution("s2", "s2", symbol, "2026-01-04", "7", "1"),
+    ]
+    orders = {key: _order(key, symbol, side, qty) for key, side, qty in [
+        ("s1", "Sell", "1"), ("b1", "Buy", "2"), ("s2", "Sell", "1"),
+    ]}
+    for method in ("fifo", "lifo", "weighted_average", "highest_cost"):
+        sales = _calculate_sales(trades, orders, {}, _fx(), 2026, method, date(2026, 5, 31))
+        assert [sale.realization for sale in sales] == ["buy_to_close", "sell"]
+        assert [sale.gain_cny for sale in sales] == [Decimal("3600"), Decimal("1440")]
+
+
+def test_expired_short_without_settlement_stays_pending() -> None:
+    symbol = "NVDA250117P225000.US"
+    trades = [_execution("s1", "s1", symbol, "2025-01-02", "10", "1")]
+    orders = {"s1": _order("s1", symbol, "Sell", "1")}
+    positions: list[dict] = []
+    sales = _calculate_sales(
+        trades, orders, {}, _fx(), 2025, "fifo", date(2025, 12, 31), short_options=positions,
+    )
+    assert sales == []
+    assert positions[0]["status"] == "settlement_pending"
+    assert positions[0]["net_premium"] == "1000.00"
+
+
 def test_position_quantities_can_use_all_imported_executions_for_current_position() -> None:
     executions = [
         _execution("b1", "buy1", "ABC.US", "2025-01-02T10:00:00", "10", "10"),

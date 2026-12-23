@@ -14,6 +14,7 @@ from app.models import TaxCashFlow, TaxExecution, TaxFxRate, TaxOrder, TaxOrderF
 TAX_RATE = Decimal("0.20")
 ZERO = Decimal("0")
 MONEY = Decimal("0.01")
+US_OPTION = re.compile(r"[A-Z.]+(\d{6})[CP]\d+\.US$")
 
 
 @dataclass
@@ -32,6 +33,7 @@ class SaleGain:
     matched_quantity: Decimal
     unmatched_quantity: Decimal
     matches: list[dict]
+    realization: str = "sell"
 
 
 @dataclass
@@ -45,6 +47,7 @@ class Lot:
     buy_price: Decimal
     buy_currency: str
     buy_fee_cny: Decimal
+    net_premium: Decimal = ZERO
 
     @property
     def unit_cost(self) -> Decimal:
@@ -90,7 +93,7 @@ def instrument_multiplier(symbol: str | None) -> Decimal:
     if not symbol:
         return Decimal("1")
     upper = symbol.upper()
-    if re.search(r"[A-Z.]+\d{6}[CP]\d+\.US$", upper):
+    if US_OPTION.fullmatch(upper):
         return Decimal("100")
     return Decimal("1")
 
@@ -164,7 +167,9 @@ async def build_tax_report(
     all_start = datetime(2010, 1, 1, tzinfo=timezone.utc)
 
     executions = (
-        await db.execute(select(TaxExecution).where(TaxExecution.trade_done_at >= all_start).order_by(TaxExecution.trade_done_at))
+        await db.execute(select(TaxExecution).where(TaxExecution.trade_done_at >= all_start).order_by(
+            TaxExecution.trade_done_at, TaxExecution.id,
+        ))
     ).scalars().all()
     order_ids = {item.order_id for item in executions}
     orders = {}
@@ -186,8 +191,12 @@ async def build_tax_report(
 
     tax_rate_date = date(year, 12, 31)
     schemes = []
+    short_options: list[dict] = []
     for cost_method in ["fifo", "lifo", "weighted_average", "highest_cost"]:
-        sales = _calculate_sales(executions, orders, fees_by_order, fx, year, cost_method, tax_rate_date)
+        sales = _calculate_sales(
+            executions, orders, fees_by_order, fx, year, cost_method, tax_rate_date,
+            short_options=short_options if cost_method == "fifo" else None,
+        )
         for loss_policy in ["per_sale", "symbol_net", "portfolio_net"]:
             schemes.append(_scheme_from_sales(cost_method, loss_policy, sales))
 
@@ -231,7 +240,8 @@ async def build_tax_report(
                 estimated_tax_fx_rates.append(currency)
 
     unmatched_lots = _collect_unmatched_lots(schemes)
-    status = "complete" if not fx.missing and not fx.estimated and not unmatched_lots else "incomplete"
+    pending_option_settlement = any(row["status"] == "settlement_pending" for row in short_options)
+    status = "complete" if not (fx.missing or fx.estimated or unmatched_lots or pending_option_settlement) else "incomplete"
     return {
         "year": year,
         "filing_month": filing_month,
@@ -246,6 +256,7 @@ async def build_tax_report(
         "current_position_quantities": {symbol: str(_q(quantity)) for symbol, quantity in current_position_quantities.items()},
         "missing_fx_rates": sorted(fx.missing)[:200],
         "unmatched_cost_lots": unmatched_lots,
+        "short_options": short_options,
         "best_scheme_key": best["scheme_key"] if best else None,
         "best_scheme": best,
         "schemes": schemes,
@@ -265,20 +276,17 @@ async def build_tax_report(
     }
 
 
-def _execution_fee_cny(
+def _execution_fee(
     execution: TaxExecution,
     order: TaxOrder | None,
     fees_by_order: dict[str, Decimal],
-    fx: FxBook,
-    tax_rate_date: date,
 ) -> Decimal:
     total_fee = fees_by_order.get(execution.order_id, ZERO)
     if total_fee == 0:
         return ZERO
     executed_qty = _dec(order.executed_quantity) if order else ZERO
     ratio = execution.quantity / executed_qty if executed_qty > 0 else Decimal("1")
-    currency = order.currency if order else None
-    return total_fee * ratio * fx.rate(currency, tax_rate_date)
+    return total_fee * ratio
 
 
 def _calculate_sales(
@@ -289,38 +297,83 @@ def _calculate_sales(
     year: int,
     cost_method: str,
     tax_rate_date: date,
+    *,
+    short_options: list[dict] | None = None,
 ) -> list[SaleGain]:
     start = datetime(year, 1, 1, tzinfo=timezone.utc)
     end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
     lots: dict[str, deque[Lot]] = defaultdict(deque)
     weighted_qty: dict[str, Decimal] = defaultdict(Decimal)
     weighted_cost: dict[str, Decimal] = defaultdict(Decimal)
+    short_lots: dict[str, deque[Lot]] = defaultdict(deque)
+    short_qty: dict[str, Decimal] = defaultdict(Decimal)
+    short_cost: dict[str, Decimal] = defaultdict(Decimal)
     sales: list[SaleGain] = []
 
     for execution in executions:
+        if execution.trade_done_at >= end:
+            continue
+        symbol = execution.symbol
         order = orders.get(execution.order_id)
         side = _enum_value(order.side if order else execution.raw.get("side") if execution.raw else "").lower()
         currency = (order.currency if order else None) or "USD"
         rate = fx.rate(currency, tax_rate_date)
-        fee_cny = _execution_fee_cny(execution, order, fees_by_order, fx, tax_rate_date)
-        effective_quantity = effective_execution_quantity(execution)
+        fee = _execution_fee(execution, order, fees_by_order)
+        fee_cny = fee * rate
+        multiplier = instrument_multiplier(symbol)
+        effective_quantity = execution.quantity * multiplier
+        if effective_quantity <= ZERO:
+            continue
         gross_cny = execution.price * effective_quantity * rate
 
         if "buy" in side:
-            total_cost = gross_cny + fee_cny
+            quantity = effective_quantity
+            if short_lots.get(symbol):
+                if cost_method == "weighted_average":
+                    premium_cost, covered, matches = _consume_weighted(
+                        symbol, quantity, short_qty, short_cost, short_lots[symbol],
+                    )
+                else:
+                    premium_cost, covered, matches = _consume_lots(
+                        short_lots[symbol], quantity, highest_cost=cost_method == "highest_cost",
+                        lifo=cost_method == "lifo",
+                    )
+                quantity -= covered
+                if covered > ZERO and execution.trade_done_at >= start:
+                    proceeds = -premium_cost
+                    cover_unit_cost = (gross_cny + fee_cny) / effective_quantity
+                    cost = cover_unit_cost * covered
+                    for match in matches:
+                        opening_premium = -Decimal(match["matched_cost_cny"])
+                        cover_quantity = Decimal(match["matched_quantity"])
+                        match["matched_proceeds_cny"] = str(_q(opening_premium))
+                        match["matched_cost_cny"] = str(_q(cover_unit_cost * cover_quantity))
+                        match["unit_cost_cny"] = str(_q(cover_unit_cost))
+                    sales.append(SaleGain(
+                        symbol=symbol, sell_time=execution.trade_done_at,
+                        sell_order_id=execution.order_id, sell_trade_id=execution.trade_id,
+                        sell_price=execution.price, currency=currency, gain_cny=proceeds - cost,
+                        proceeds_cny=proceeds, cost_cny=cost, fee_cny=fee_cny * covered / effective_quantity,
+                        quantity=covered, matched_quantity=covered, unmatched_quantity=ZERO,
+                        matches=matches, realization="buy_to_close",
+                    ))
+            if quantity == ZERO:
+                continue
+            ratio = quantity / effective_quantity
+            total_cost = (gross_cny + fee_cny) * ratio
             lot = Lot(
-                quantity=effective_quantity,
-                original_quantity=effective_quantity,
+                quantity=quantity,
+                original_quantity=quantity,
                 total_cost_cny=total_cost,
                 buy_time=execution.trade_done_at,
                 buy_order_id=execution.order_id,
                 buy_trade_id=execution.trade_id,
                 buy_price=execution.price,
                 buy_currency=currency,
-                buy_fee_cny=fee_cny,
+                buy_fee_cny=fee_cny * ratio,
             )
             if cost_method == "weighted_average":
-                weighted_qty[execution.symbol] += effective_quantity
+                weighted_qty[execution.symbol] += quantity
                 weighted_cost[execution.symbol] += total_cost
                 lots[execution.symbol].append(lot)
             else:
@@ -347,7 +400,23 @@ def _calculate_sales(
                 highest_cost=cost_method == "highest_cost",
                 lifo=cost_method == "lifo",
             )
-        if start <= execution.trade_done_at < end:
+        remaining = effective_quantity - matched_quantity
+        if multiplier == 100 and remaining > ZERO:
+            ratio = remaining / effective_quantity
+            premium = (execution.price * effective_quantity - fee) * ratio
+            # 以负成本存权利金，使最高成本法优先匹配权利金较低的开仓。
+            opening_cost = -premium * rate
+            short_lots[symbol].append(Lot(
+                quantity=remaining, original_quantity=remaining, total_cost_cny=opening_cost,
+                buy_time=execution.trade_done_at, buy_order_id=execution.order_id,
+                buy_trade_id=execution.trade_id, buy_price=execution.price, buy_currency=currency,
+                buy_fee_cny=fee_cny * ratio, net_premium=premium,
+            ))
+            if cost_method == "weighted_average":
+                short_qty[symbol] += remaining
+                short_cost[symbol] += opening_cost
+            remaining = ZERO
+        if execution.trade_done_at >= start and (matched_quantity > ZERO or remaining > ZERO):
             matched_ratio = matched_quantity / effective_quantity if effective_quantity > 0 else ZERO
             matched_proceeds = proceeds_cny * matched_ratio
             matched_fee = fee_cny * matched_ratio
@@ -363,12 +432,26 @@ def _calculate_sales(
                     proceeds_cny=matched_proceeds,
                     cost_cny=cost_cny,
                     fee_cny=matched_fee,
-                    quantity=effective_quantity,
+                    quantity=matched_quantity + remaining,
                     matched_quantity=matched_quantity,
-                    unmatched_quantity=max(ZERO, effective_quantity - matched_quantity),
+                    unmatched_quantity=remaining,
                     matches=matches,
                 )
             )
+    if short_options is not None:
+        as_of = min(datetime.now(timezone.utc).date(), tax_rate_date)
+        for symbol, entries in sorted(short_lots.items()):
+            if not entries:
+                continue
+            expiry = datetime.strptime(US_OPTION.fullmatch(symbol)[1], "%y%m%d").date()
+            short_options.append({
+                "symbol": symbol,
+                "contracts": str(_q(sum(lot.quantity for lot in entries) / 100)),
+                "currency": entries[0].buy_currency,
+                "net_premium": str(_q(sum(lot.net_premium * lot.quantity / lot.original_quantity for lot in entries))),
+                "expiry": expiry.isoformat(),
+                "status": "settlement_pending" if expiry < as_of else "open",
+            })
     return sales
 
 
@@ -550,6 +633,7 @@ def _cost_trace_from_sales(sales: list[SaleGain]) -> list[dict]:
                 "proceeds_cny": str(_q(sale.proceeds_cny)),
                 "cost_cny": str(_q(sale.cost_cny)),
                 "gain_cny": str(_q(sale.gain_cny)),
+                "realization": sale.realization,
                 "matches": sale.matches,
             }
         )
@@ -595,28 +679,58 @@ def _cashflow_signed_amount(flow: TaxCashFlow) -> Decimal:
     return amount
 
 
+def dividend_flow_kind(flow: TaxCashFlow) -> str | None:
+    label = f"{flow.transaction_flow_name} {flow.description or ''}".lower()
+    if not any(token in label for token in ("dividend", "股息", "分红", "派息")):
+        return None
+    exempt = "withholding exempt" in label or "预扣豁免" in label
+    if not exempt and any(token in label for token in ("withholding tax", "dividend tax", "withheld", "股息税", "预扣税")):
+        return "tax"
+    return "income"
+
+
+def dividend_symbol(flow: TaxCashFlow) -> str:
+    description = flow.description or ""
+    match = re.search(
+        r"\b([A-Z0-9.]+)(?:\([^)]*\))?\s+(?:Cash Dividend|Payment in Lieu of Dividend)",
+        description,
+    )
+    return (match[1] if match else flow.symbol) or ""
+
+
 def _calculate_dividends(cashflows: list[TaxCashFlow], fx: FxBook, tax_rate_date: date) -> dict[str, Decimal | dict]:
     dividend_income = ZERO
     foreign_tax_paid = ZERO
     by_country: dict[str, Decimal] = defaultdict(Decimal)
+    income_by_currency: dict[str, Decimal] = defaultdict(Decimal)
+    tax_by_currency: dict[str, Decimal] = defaultdict(Decimal)
     for flow in cashflows:
-        label = f"{flow.transaction_flow_name} {flow.description or ''}".lower()
-        if not any(token in label for token in ["dividend", "股息", "分红", "派息"]):
+        kind = dividend_flow_kind(flow)
+        if kind is None:
             continue
-        amount_cny = abs(_dec(flow.balance)) * fx.rate(flow.currency, tax_rate_date)
-        is_exempt = "withholding exempt" in label or "预扣豁免" in label
-        is_tax = not is_exempt and any(token in label for token in ["withholding tax", "dividend tax", "withheld", "股息税", "预扣税"])
-        if is_tax:
+        amount = abs(_dec(flow.balance))
+        amount_cny = amount * fx.rate(flow.currency, tax_rate_date)
+        if kind == "tax":
             foreign_tax_paid += amount_cny
+            tax_by_currency[flow.currency] += amount
         else:
             dividend_income += amount_cny
-            by_country[_country_from_symbol(flow.symbol)] += amount_cny
+            income_by_currency[flow.currency] += amount
+            by_country[_country_from_symbol(flow.symbol or dividend_symbol(flow))] += amount_cny
 
     return {
         "dividend_income_cny": dividend_income,
         "dividend_tax_cny": dividend_income * TAX_RATE,
         "foreign_tax_paid_cny": foreign_tax_paid,
         "dividend_income_by_country": {k: str(_q(v)) for k, v in sorted(by_country.items())},
+        "cash_by_currency": {
+            currency: {
+                "gross": str(_q(income_by_currency[currency])),
+                "withheld": str(_q(tax_by_currency[currency])),
+                "net": str(_q(income_by_currency[currency] - tax_by_currency[currency])),
+            }
+            for currency in sorted(income_by_currency.keys() | tax_by_currency.keys())
+        },
     }
 
 

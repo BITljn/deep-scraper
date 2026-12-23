@@ -192,10 +192,12 @@ export interface TaxCostTraceMatch {
   matched_quantity: number | string;
   unit_cost_cny: number | string;
   matched_cost_cny: number | string;
+  matched_proceeds_cny?: number | string;
   buy_fee_cny: number | string;
 }
 
 export interface TaxCostTraceSale {
+  realization?: "sell" | "buy_to_close";
   index: number;
   symbol: string;
   sell_time: string;
@@ -213,6 +215,14 @@ export interface TaxCostTraceSale {
 }
 
 export interface TaxReport {
+  short_options?: {
+    symbol: string;
+    contracts: number | string;
+    currency: string;
+    net_premium: number | string;
+    expiry: string;
+    status: "open" | "settlement_pending";
+  }[];
   year: number;
   filing_month: number;
   status: "complete" | "incomplete";
@@ -234,6 +244,7 @@ export interface TaxReport {
     dividend_tax_cny: number | string;
     foreign_tax_paid_cny: number | string;
     dividend_income_by_country: Record<string, number | string>;
+    cash_by_currency?: Record<string, { gross: string; withheld: string; net: string }>;
   };
   money_market: {
     subscription_cny: number | string;

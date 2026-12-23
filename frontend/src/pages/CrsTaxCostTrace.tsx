@@ -73,12 +73,12 @@ const copy = {
   zh: {
     back: "返回",
     title: "成本追踪明细",
-    subtitle: "逐笔回溯卖出交易匹配了哪些买入批次，可作为所选税务计算方法的留档核对材料。",
+    subtitle: "逐笔核对已实现损益、开平仓成交和匹配成本，作为所选税务计算方法的留档材料。",
     loading: "正在加载成本追踪...",
     missing: "该方案暂无成本追踪明细。",
     method: "成本方法",
     year: "年度",
-    sales: "卖出笔数",
+    sales: "已实现损益笔数",
     positiveGain: "正收益合计",
     negativeGain: "负收益合计",
     actualLossOffset: "实际抵扣亏损",
@@ -325,7 +325,8 @@ function buildReportRows(trace: TaxCostTraceSale[]): ReportRow[] {
       const matchedCost = toNumber(match.matched_cost_cny);
       const saleMatchedQty = toNumber(sale.matched_quantity);
       const matchQty = toNumber(match.matched_quantity);
-      const allocatedProceeds = saleMatchedQty ? (toNumber(sale.proceeds_cny) * matchQty) / saleMatchedQty : 0;
+      const allocatedProceeds = toNumber(match.matched_proceeds_cny
+        ?? (saleMatchedQty ? (toNumber(sale.proceeds_cny) * matchQty) / saleMatchedQty : 0));
       const gain = allocatedProceeds - matchedCost;
       const acquiredDate = dateOnly(match.buy_time);
       const soldDate = dateOnly(sale.sell_time);
@@ -340,7 +341,9 @@ function buildReportRows(trace: TaxCostTraceSale[]): ReportRow[] {
         adjustmentCny: 0,
         gainCny: gain,
         term: holdingTerm(acquiredDate, soldDate),
-        evidence: `卖出成交 ${sale.sell_trade_id} / 买入成交 ${match.buy_trade_id}`,
+        evidence: sale.realization === "buy_to_close"
+          ? `卖出开仓 ${match.buy_trade_id} / 买回平仓 ${sale.sell_trade_id}`
+          : `卖出成交 ${sale.sell_trade_id} / 买入成交 ${match.buy_trade_id}`,
       };
     }),
   );
@@ -544,8 +547,8 @@ function ChinaUsTaxReport({ report, scheme, rows }: { report: TaxReport; scheme:
             <ReportSplit label="状态" value={hasMissingData ? "需复核" : "数据完整"} accent={hasMissingData ? "amber" : "green"} />
             <ReportSplit label="成本方法" value={`${methodLabel(scheme.cost_method, "zh")} · ${lossLabel(scheme.loss_policy, "zh")}`} />
             <ReportSplit label="税法汇率日期" value={report.tax_fx_rate_date} />
-            <ReportSplit label="卖出收入" value={money(scheme.capital_proceeds_cny)} />
-            <ReportSplit label="成本及买入费用" value={money(scheme.capital_cost_cny)} />
+            <ReportSplit label="处置收入及已结算权利金" value={money(scheme.capital_proceeds_cny)} />
+            <ReportSplit label="成本及相关费用" value={money(scheme.capital_cost_cny)} />
             {scheme.loss_policy !== "per_sale" && <ReportSplit label="实际抵扣亏损" value={money(lossOffsetCny)} />}
             <ReportSplit label="资本应税收益" value={money(scheme.capital_taxable_gain_cny)} />
             <ReportSplit label="资本税额 20%" value={money(scheme.capital_tax_cny)} />
@@ -942,15 +945,18 @@ function SymbolPnlChart({ rows, lang }: { rows: SymbolPnlRow[]; lang: Lang }) {
 
 function SaleTrace({ sale, lang, anchorId }: { sale: TaxCostTraceSale; lang: Lang; anchorId: string }) {
   const t = copy[lang];
+  const short = sale.realization === "buy_to_close";
+  const close = lang === "zh" ? "买回平仓" : "Buy to close";
+  const open = lang === "zh" ? "卖出开仓" : "Sell to open";
   return (
     <div id={anchorId} className="print-sale-block scroll-mt-6 space-y-3 p-4">
       <div className="grid grid-cols-2 gap-3 font-mono text-xs md:grid-cols-4 lg:grid-cols-8">
-        <MiniStat label={t.sale} value={`${sale.index} · ${sale.symbol}`} />
-        <MiniStat label={t.sellTime} value={dateOnly(sale.sell_time)} />
-        <MiniStat label={t.sellOrder} value={sale.sell_order_id} />
-        <MiniStat label={t.sellTrade} value={sale.sell_trade_id} />
-        <MiniStat label={t.sellPrice} value={`${compactNumber(sale.sell_price)} ${sale.currency}`} />
-        <MiniStat label={t.sellQty} value={compactNumber(sale.sell_quantity)} />
+        <MiniStat label={short ? close : t.sale} value={`${sale.index} · ${sale.symbol}`} />
+        <MiniStat label={short ? (lang === "zh" ? "平仓日期" : "Close date") : t.sellTime} value={dateOnly(sale.sell_time)} />
+        <MiniStat label={short ? (lang === "zh" ? "平仓订单" : "Close order") : t.sellOrder} value={sale.sell_order_id} />
+        <MiniStat label={short ? (lang === "zh" ? "平仓成交" : "Close trade") : t.sellTrade} value={sale.sell_trade_id} />
+        <MiniStat label={short ? (lang === "zh" ? "平仓单价" : "Close price") : t.sellPrice} value={`${compactNumber(sale.sell_price)} ${sale.currency}`} />
+        <MiniStat label={short ? (lang === "zh" ? "平仓数量" : "Close quantity") : t.sellQty} value={compactNumber(sale.sell_quantity)} />
         <MiniStat label={t.matchedQty} value={compactNumber(sale.matched_quantity)} />
         <MiniStat label={t.gain} value={money(sale.gain_cny)} />
       </div>
@@ -964,10 +970,10 @@ function SaleTrace({ sale, lang, anchorId }: { sale: TaxCostTraceSale; lang: Lan
           <thead className="text-[var(--text-secondary)]">
             <tr className="border-t border-white/[0.06]">
               <th className="w-12 px-3 py-2 font-medium">#</th>
-              <th className="px-3 py-2 font-medium">{t.buyTime}</th>
-              <th className="px-3 py-2 font-medium">{t.buyOrder}</th>
-              <th className="px-3 py-2 font-medium">{t.buyTrade}</th>
-              <th className="px-3 py-2 font-medium">{t.buyPrice}</th>
+              <th className="px-3 py-2 font-medium">{short ? open : t.buyTime}</th>
+              <th className="px-3 py-2 font-medium">{short ? (lang === "zh" ? "开仓订单" : "Open order") : t.buyOrder}</th>
+              <th className="px-3 py-2 font-medium">{short ? (lang === "zh" ? "开仓成交" : "Open trade") : t.buyTrade}</th>
+              <th className="px-3 py-2 font-medium">{short ? (lang === "zh" ? "开仓单价" : "Open price") : t.buyPrice}</th>
               <th className="px-3 py-2 text-right font-medium">{t.beforeRemaining}</th>
               <th className="px-3 py-2 text-right font-medium">{t.tradeShares}</th>
               <th className="px-3 py-2 text-right font-medium">{t.afterRemaining}</th>
@@ -996,7 +1002,8 @@ function MatchRow({ index, sale, match, lang }: { index: number; sale: TaxCostTr
   const buyRemainingQty = toNumber(buyRemaining);
   const buyBeforeRemaining = buyRemainingQty + matchedQty;
   const saleMatchedQty = toNumber(sale.matched_quantity);
-  const allocatedProceeds = saleMatchedQty ? (toNumber(sale.proceeds_cny) * matchedQty) / saleMatchedQty : 0;
+  const allocatedProceeds = toNumber(match.matched_proceeds_cny
+    ?? (saleMatchedQty ? (toNumber(sale.proceeds_cny) * matchedQty) / saleMatchedQty : 0));
   const matchedCost = toNumber(match.matched_cost_cny);
   const gain = allocatedProceeds - matchedCost;
   const taxAmount = Math.max(0, gain) * 0.2;
@@ -1018,7 +1025,9 @@ function MatchRow({ index, sale, match, lang }: { index: number; sale: TaxCostTr
       <td className="px-3 py-3 text-right text-[var(--text-secondary)]">
         <div>{money(matchedCost)}</div>
         <div className="mt-1 text-[var(--text-secondary)]">{t.unitCost}: {money(match.unit_cost_cny)}</div>
-        <div className="mt-1 text-[var(--text-secondary)]">{t.buyFee}: {money(match.buy_fee_cny)}</div>
+        <div className="mt-1 text-[var(--text-secondary)]">
+          {sale.realization === "buy_to_close" ? (lang === "zh" ? "开仓费用" : "Opening fee") : t.buyFee}: {money(match.buy_fee_cny)}
+        </div>
       </td>
       <td className={`px-3 py-3 text-right ${gain >= 0 ? "text-[var(--green)]" : "text-[var(--red)]"}`}>
         {money(gain)}

@@ -15,14 +15,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.collectors.base import BaseCollector
 from app.config import get_settings
-from app.longbridge_config import get_longbridge_config
+from app.longbridge_config import get_longbridge_tax_config
 from app.models import TaxCashFlow, TaxExecution, TaxOrder, TaxOrderFee
 
 logger = logging.getLogger(__name__)
-
-
-def _get_lb_config():
-    return get_longbridge_config()
 
 
 def _dec(val) -> Decimal:
@@ -174,7 +170,7 @@ class TaxCollector(BaseCollector):
         for attempt in range(1, self._max_retries + 1):
             await self._pace(detail=detail)
             try:
-                return func(*args, **kwargs)
+                return await asyncio.to_thread(func, *args, **kwargs)
             except Exception as exc:
                 message = str(exc)
                 is_limited = "429002" in message or "429001" in message or "request is limited" in message.lower()
@@ -198,19 +194,23 @@ class TaxCollector(BaseCollector):
         symbols: list[str] | None = None,
     ) -> int:
         t0 = time.monotonic()
+        now = datetime.now(timezone.utc)
+        end_year = min(end_year, now.year)
+        if start_year > end_year:
+            raise ValueError("Tax collection start year must be within the requested range and cannot be in the future.")
         cache_count = await self._collect_from_cache(db, start_year, end_year, symbols)
-        if cache_count is not None:
+        if cache_count is not None and end_year < now.year:
             elapsed = time.monotonic() - t0
             logger.info("[tax] loaded %d records from local cache in %.1fs", cache_count, elapsed)
             return cache_count
 
         from longbridge.openapi import TradeContext
 
-        ctx = TradeContext(_get_lb_config())
-        count = 0
+        ctx = await asyncio.to_thread(lambda: TradeContext(get_longbridge_tax_config()))
+        count = cache_count or 0
         query_symbols = symbols or [None]
-        start = datetime(start_year, 1, 1, tzinfo=timezone.utc)
-        end = datetime(end_year + 1, 1, 1, tzinfo=timezone.utc)
+        start = datetime(now.year if cache_count is not None else start_year, 1, 1, tzinfo=timezone.utc)
+        end = min(datetime(end_year + 1, 1, 1, tzinfo=timezone.utc), now)
 
         cursor = start
         while cursor < end:
@@ -352,8 +352,8 @@ class TaxCollector(BaseCollector):
             balance=_dec(row.get("balance")),
             currency=str(row.get("currency") or ""),
             business_time=_ts(row.get("business_time")),
-            symbol=row.get("symbol"),
-            description=row.get("description"),
+            symbol=row.get("symbol") or "",
+            description=row.get("description") or "",
             raw=row,
         )
         stmt = stmt.on_conflict_do_nothing()
@@ -528,6 +528,7 @@ class TaxCollector(BaseCollector):
         page = 1
         size = 1000
         count = 0
+        seen_pages = set()
         while True:
             resp = await self._sdk_call(
                 "cash_flow",
@@ -540,33 +541,17 @@ class TaxCollector(BaseCollector):
             rows = _items(resp, "list")
             if not rows:
                 break
-            for item in rows:
-                stmt = pg_insert(TaxCashFlow).values(
-                    transaction_flow_name=str(getattr(item, "transaction_flow_name", "") or ""),
-                    direction=_enum(getattr(item, "direction", None)),
-                    business_type=_enum(getattr(item, "business_type", None)),
-                    balance=_dec(getattr(item, "balance", None)),
-                    currency=str(getattr(item, "currency", "") or ""),
-                    business_time=_ts(getattr(item, "business_time", None)),
-                    symbol=getattr(item, "symbol", None),
-                    description=getattr(item, "description", None),
-                    raw=_raw(
-                        item,
-                        [
-                            "transaction_flow_name",
-                            "direction",
-                            "business_type",
-                            "balance",
-                            "currency",
-                            "business_time",
-                            "symbol",
-                            "description",
-                        ],
-                    ),
-                )
-                stmt = stmt.on_conflict_do_nothing()
-                await db.execute(stmt)
-                count += 1
+            payloads = [
+                _raw(item, ("transaction_flow_name", "direction", "business_type", "balance",
+                            "currency", "business_time", "symbol", "description"))
+                for item in rows
+            ]
+            signature = frozenset(tuple(row.values()) for row in payloads)
+            if signature in seen_pages:
+                raise RuntimeError(f"Longbridge repeated cash flow page {page} for {start.date()} through {end.date()}.")
+            seen_pages.add(signature)
+            for row in payloads:
+                count += await self._upsert_cached_cashflow(db, row)
             if len(rows) < size:
                 break
             page += 1

@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     LONGBRIDGE_APP_KEY: str = ""
     LONGBRIDGE_APP_SECRET: str = ""
     LONGBRIDGE_ACCESS_TOKEN: str = ""
+    LONGBRIDGE_TAX_OAUTH_CLIENT_ID: str = ""
     COLLECT_SYMBOL: str = "TSLA.US"
     LONGBRIDGE_TAX_START_YEAR: int = 2019
     LONGBRIDGE_TAX_SYMBOLS: str = ""
