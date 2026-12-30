@@ -9,6 +9,7 @@ import type { TaxScheme } from "@/api/types";
 import { GlassCard } from "@/components/cards/GlassCard";
 import { applyDividendOffset } from "@/lib/dividendOffset";
 import { toNumber } from "@/lib/format";
+import { calculateLossHarvest } from "@/lib/lossHarvest";
 import { summarizeProfit } from "@/lib/profitByCategory";
 
 const currentYear = new Date().getFullYear();
@@ -82,6 +83,13 @@ type CopyKey =
   | "calculationRules"
   | "costMethodRule"
   | "lossPolicyRule"
+  | "harvestTitle"
+  | "harvestLoss"
+  | "harvestSaved"
+  | "harvestAfter"
+  | "harvestUnusable"
+  | "harvestNone"
+  | "harvestNote"
   | "dividendOffsetOff"
   | "dividendOffsetOn"
   | "dividendOffsetLabel"
@@ -224,6 +232,13 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     calculationRules: "Calculation rules",
     costMethodRule: "Cost matching",
     lossPolicyRule: "Loss offset",
+    harvestTitle: "Tax-loss harvesting room",
+    harvestLoss: "Net loss still to realize this year",
+    harvestSaved: "Tax saved",
+    harvestAfter: "Tax due afterwards",
+    harvestUnusable: "Losses cannot offset gains under this scheme, so realizing more losses saves no tax. Switch to Portfolio netting to see the room.",
+    harvestNone: "No further loss is needed. More losses would not lower the tax.",
+    harvestNote: "Only sales executed this year count. Losses depend on the selected cost method, and losses normally cannot be carried to next year. Whether netting is accepted depends on the tax authority.",
     dividendOffsetOff: "Losses do not offset dividends",
     dividendOffsetOn: "Losses offset dividends",
     dividendOffsetLabel: "Dividend offset",
@@ -366,6 +381,13 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     calculationRules: "计算逻辑",
     costMethodRule: "成本匹配",
     lossPolicyRule: "亏损抵扣",
+    harvestTitle: "节税亏损额度",
+    harvestLoss: "今年还需实现的净亏损",
+    harvestSaved: "可少缴税额",
+    harvestAfter: "实现后应补税额",
+    harvestUnusable: "当前方案不允许亏损抵扣盈利，再实现亏损也不能省税。切换到\"盈亏相抵\"可查看额度。",
+    harvestNone: "不需要再实现亏损，再亏也不会继续省税。",
+    harvestNote: "只有今年内成交的卖出才算。亏损金额随所选成本方法变化，一般不能结转到下一年。盈亏能否相抵以税务机关认定为准。",
     dividendOffsetOff: "股息不抵扣亏损",
     dividendOffsetOn: "股息可抵扣亏损",
     dividendOffsetLabel: "股息抵扣",
@@ -1283,6 +1305,13 @@ export function CrsTax() {
               <ResultRow label={t("creditFormula")} value={`-${money(best?.foreign_tax_credit_used_cny)}`} />
               <ResultRow label={t("amountDueFormula")} value={money(best?.tax_due_cny)} accent />
             </div>
+            {best && year === currentYear && (
+              <LossHarvestPanel
+                harvest={calculateLossHarvest(best, offsetDividends)}
+                usdRate={toNumber(report?.tax_fx_rates?.USD)}
+                t={t}
+              />
+            )}
           </div>
         </div>
       </section>
@@ -1693,6 +1722,31 @@ export function CrsTax() {
         </div>
       </section>
     </motion.div>
+  );
+}
+
+function LossHarvestPanel({ harvest, usdRate, t }: {
+  harvest: ReturnType<typeof calculateLossHarvest>;
+  usdRate: number;
+  t: (key: CopyKey) => string;
+}) {
+  const usd = usdRate > 0 ? ` ≈ $${compactDecimal(harvest.lossCny / usdRate)}` : "";
+  return (
+    <div className="mt-5 border-t border-white/[0.06] pt-4">
+      <p className="font-heading text-xs font-semibold text-[var(--text-primary)]">{t("harvestTitle")}</p>
+      {harvest.lossCny > 0 ? (
+        <div className="mt-2 space-y-2">
+          <ResultRow label={t("harvestLoss")} value={`${money(harvest.lossCny)}${usd}`} accent />
+          <ResultRow label={t("harvestSaved")} value={money(harvest.taxSavedCny)} />
+          <ResultRow label={t("harvestAfter")} value={money(harvest.taxAfterCny)} />
+        </div>
+      ) : (
+        <p className="mt-2 font-mono text-xs leading-5 text-[var(--text-secondary)]">
+          {t(harvest.usable ? "harvestNone" : "harvestUnusable")}
+        </p>
+      )}
+      <p className="mt-2 font-mono text-[11px] leading-5 text-[var(--text-secondary)]">{t("harvestNote")}</p>
+    </div>
   );
 }
 
