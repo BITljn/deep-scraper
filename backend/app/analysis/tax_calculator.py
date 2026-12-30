@@ -224,6 +224,8 @@ async def build_tax_report(
     best = min(explainable or schemes, key=lambda item: _dec(item["tax_due_cny"]), default=None)
     economic = _calculate_economic_cashflows(cashflows, fx, tax_rate_date)
     annual_sell_amount_cny = _calculate_annual_sell_amount(executions, orders, fx, year, tax_rate_date)
+    # 单独的 FxBook：其它年份缺汇率不应影响本年度报告状态。
+    annual_trade_amounts = _calculate_annual_trade_amounts(executions, orders, FxBook(list(fx_rows)))
     position_quantities = _calculate_position_quantities(executions, orders, year, assignments_by_trade)
     current_position_quantities = _calculate_position_quantities(executions, orders, None, assignments_by_trade)
     tax_currencies = {
@@ -262,6 +264,7 @@ async def build_tax_report(
         "tax_fx_rate_dates": tax_fx_rate_dates,
         "estimated_fx_rates": sorted(estimated_tax_fx_rates),
         "annual_sell_amount_cny": str(_q(annual_sell_amount_cny)),
+        "annual_trade_amounts": annual_trade_amounts,
         "position_quantities": {symbol: str(_q(quantity)) for symbol, quantity in position_quantities.items()},
         "current_position_quantities": {symbol: str(_q(quantity)) for symbol, quantity in current_position_quantities.items()},
         "missing_fx_rates": sorted(fx.missing)[:200],
@@ -569,6 +572,43 @@ def _calculate_annual_sell_amount(
         currency = (order.currency if order else None) or "USD"
         total += execution.price * effective_execution_quantity(execution) * fx.rate(currency, tax_rate_date)
     return total
+
+
+def _calculate_annual_trade_amounts(
+    executions: list[TaxExecution],
+    orders: dict[str, TaxOrder],
+    fx: FxBook,
+) -> list[dict]:
+    """按年汇总买卖成交额。各年用当年 12 月 31 日汇率折算。"""
+    by_year: dict[int, dict] = {}
+    for execution in executions:
+        order = orders.get(execution.order_id)
+        side = _trade_side(execution, order)
+        if side not in {"buy", "sell"}:
+            continue
+        year = _as_utc_date(execution.trade_done_at).year
+        row = by_year.setdefault(year, {"buy": ZERO, "sell": ZERO, "trade_count": 0, "fx_status": "actual"})
+        currency = ((order.currency if order else None) or "USD").upper()
+        rate_date = date(year, 12, 31)
+        rate = fx.rate(currency, rate_date)
+        key = f"{currency}@{rate_date.isoformat()}"
+        if key in fx.missing:
+            row["fx_status"] = "missing"
+        elif key in fx.estimated and row["fx_status"] == "actual":
+            row["fx_status"] = "estimated"
+        row[side] += execution.price * effective_execution_quantity(execution) * rate
+        row["trade_count"] += 1
+    return [
+        {
+            "year": year,
+            "buy_amount_cny": str(_q(row["buy"])),
+            "sell_amount_cny": str(_q(row["sell"])),
+            "total_amount_cny": str(_q(row["buy"] + row["sell"])),
+            "trade_count": row["trade_count"],
+            "fx_status": row["fx_status"],
+        }
+        for year, row in sorted(by_year.items(), reverse=True)
+    ]
 
 
 def _calculate_position_quantities(

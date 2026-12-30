@@ -5,6 +5,7 @@ from app.analysis.tax_calculator import (
     EXERCISE_BUY_STOCK,
     FxBook,
     _calculate_annual_sell_amount,
+    _calculate_annual_trade_amounts,
     _calculate_dividends,
     _calculate_money_market_cashflows,
     _calculate_position_quantities,
@@ -177,6 +178,39 @@ def test_annual_sell_amount_counts_current_year_sells_only() -> None:
     amount = _calculate_annual_sell_amount(executions, orders, _fx(), 2025, date(2026, 5, 31))
 
     assert amount == Decimal("2160.00")
+
+
+def test_annual_trade_amounts_group_buys_and_sells_by_year() -> None:
+    executions = [
+        _execution("t1", "b1", "ABC.US", "2024-03-02T10:00:00", "10", "10"),
+        _execution("t2", "s1", "ABC.US", "2025-03-02T10:00:00", "30", "4"),
+        _execution("t3", "b2", "AMZN270115C230000.US", "2025-03-03T10:00:00", "2", "1"),
+        _execution("t4", "b3", "700.HK", "2025-03-04T10:00:00", "100", "1"),
+        _execution("t5", "b4", "ABC.US", "2026-03-04T10:00:00", "10", "1"),
+    ]
+    orders = {
+        "b1": _order("b1", "ABC.US", "Buy", "10"),
+        "s1": _order("s1", "ABC.US", "Sell", "4"),
+        "b2": _order("b2", "AMZN270115C230000.US", "Buy", "1"),
+        "b3": _order("b3", "700.HK", "Buy", "1", "HKD"),
+        "b4": _order("b4", "ABC.US", "Buy", "1"),
+    }
+    fx = FxBook(
+        [
+            TaxFxRate(rate_date=date(2025, 12, 31), currency="USD", cny_rate=Decimal("7")),
+            TaxFxRate(rate_date=date(2025, 12, 31), currency="HKD", cny_rate=Decimal("0.9")),
+        ],
+        as_of=date(2026, 6, 30),
+    )
+
+    rows = _calculate_annual_trade_amounts(executions, orders, fx)
+
+    assert [row["year"] for row in rows] == [2026, 2025, 2024]
+    assert [row["fx_status"] for row in rows] == ["estimated", "actual", "missing"]
+    assert Decimal(rows[1]["buy_amount_cny"]) == Decimal("1490")
+    assert Decimal(rows[1]["sell_amount_cny"]) == Decimal("840")
+    assert Decimal(rows[1]["total_amount_cny"]) == Decimal("2330")
+    assert rows[1]["trade_count"] == 3
 
 
 def test_option_contract_quantity_uses_100_multiplier() -> None:

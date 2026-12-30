@@ -242,6 +242,14 @@ export interface TaxReport {
   tax_fx_rate_dates?: Record<string, string>;
   estimated_fx_rates?: string[];
   annual_sell_amount_cny: number | string;
+  annual_trade_amounts?: {
+    year: number;
+    buy_amount_cny: number | string;
+    sell_amount_cny: number | string;
+    total_amount_cny: number | string;
+    trade_count: number;
+    fx_status: "actual" | "estimated" | "missing";
+  }[];
   position_quantities?: Record<string, number | string>;
   current_position_quantities?: Record<string, number | string>;
   missing_fx_rates: string[];

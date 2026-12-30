@@ -84,6 +84,15 @@ type CopyKey =
   | "noReportData"
   | "proceeds"
   | "annualSellAmount"
+  | "annualTradeTitle"
+  | "annualTradeYear"
+  | "annualTradeBuy"
+  | "annualTradeSell"
+  | "annualTradeTotal"
+  | "annualTradeCount"
+  | "annualTradeFxEstimated"
+  | "annualTradeFxMissing"
+  | "annualTradeNote"
   | "cost"
   | "foreignCredit"
   | "sales"
@@ -198,6 +207,15 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     noReportData: "No report data",
     proceeds: "Proceeds",
     annualSellAmount: "Annual sell amount",
+    annualTradeTitle: "Trade amount by year",
+    annualTradeYear: "Year",
+    annualTradeBuy: "Buy",
+    annualTradeSell: "Sell",
+    annualTradeTotal: "Total",
+    annualTradeCount: "Executions",
+    annualTradeFxEstimated: "Estimated FX",
+    annualTradeFxMissing: "FX missing, total understated",
+    annualTradeNote: "Buys plus sells, before fees. Converted to CNY at each year's Dec 31 midpoint.",
     cost: "Cost",
     foreignCredit: "Foreign credit",
     sales: "Sales",
@@ -312,6 +330,15 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     noReportData: "暂无报告数据",
     proceeds: "卖出收入",
     annualSellAmount: "全年卖出成交额",
+    annualTradeTitle: "年度交易总额",
+    annualTradeYear: "年度",
+    annualTradeBuy: "买入额",
+    annualTradeSell: "卖出额",
+    annualTradeTotal: "交易总额",
+    annualTradeCount: "成交笔数",
+    annualTradeFxEstimated: "暂估汇率",
+    annualTradeFxMissing: "缺汇率，金额偏低",
+    annualTradeNote: "买入加卖出的成交额，不含费用。各年按当年 12 月 31 日汇率中间价折算成人民币。",
     cost: "成本",
     foreignCredit: "境外税抵免",
     sales: "卖出笔数",
@@ -1203,6 +1230,46 @@ export function CrsTax() {
             <MiniStat label={t("foreignCredit")} value={money(best?.foreign_tax_credit_used_cny)} />
             <MiniStat label={t("sales")} value={String(best?.sale_count ?? 0)} />
           </div>
+          {!!report?.annual_trade_amounts?.length && (
+            <div className="mt-5 border-t border-white/[0.06] pt-4">
+              <p className="font-heading text-xs font-semibold text-[var(--text-primary)]">{t("annualTradeTitle")}</p>
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full whitespace-nowrap text-right font-mono text-xs">
+                  <thead className="text-[var(--text-secondary)]">
+                    <tr>
+                      <th className="py-2 pr-4 text-left font-normal">{t("annualTradeYear")}</th>
+                      <th className="py-2 pr-4 font-normal">{t("annualTradeBuy")}</th>
+                      <th className="py-2 pr-4 font-normal">{t("annualTradeSell")}</th>
+                      <th className="py-2 pr-4 font-normal">{t("annualTradeTotal")}</th>
+                      <th className="py-2 font-normal">{t("annualTradeCount")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.annual_trade_amounts.map((row) => (
+                      <tr
+                        key={row.year}
+                        className={`border-t border-white/[0.06] ${row.year === year ? "text-[var(--cyan)]" : "text-[var(--text-primary)]"}`}
+                      >
+                        <td className="py-2 pr-4 text-left">
+                          {row.year}
+                          {row.fx_status !== "actual" && (
+                            <span className="ml-2 text-[10px] text-[var(--text-secondary)]">
+                              {t(row.fx_status === "missing" ? "annualTradeFxMissing" : "annualTradeFxEstimated")}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 pr-4">{money(row.buy_amount_cny)}</td>
+                        <td className="py-2 pr-4">{money(row.sell_amount_cny)}</td>
+                        <td className="py-2 pr-4 font-semibold">{money(row.total_amount_cny)}</td>
+                        <td className="py-2">{row.trade_count}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="mt-2 text-[11px] leading-5 text-[var(--text-secondary)]">{t("annualTradeNote")}</p>
+            </div>
+          )}
           <p className="mt-4 border-t border-white/[0.06] pt-3 font-mono text-xs leading-5 text-[var(--text-secondary)]">
             {t("estimationNote")}
           </p>
