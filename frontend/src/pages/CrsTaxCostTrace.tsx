@@ -41,6 +41,7 @@ const copy = {
     byCategory: "By category",
     byUnderlying: "By underlying",
     groupNet: "Underlying net",
+    categoryNet: "Total net gain",
     defaultSort: "Default",
     gainsFirst: "Highest net gain first",
     lossesFirst: "Largest net loss first",
@@ -128,6 +129,7 @@ const copy = {
     byCategory: "按类别",
     byUnderlying: "按标的",
     groupNet: "标的净额",
+    categoryNet: "收益总额",
     defaultSort: "默认顺序",
     gainsFirst: "净收益优先",
     lossesFirst: "净亏损优先",
@@ -984,6 +986,19 @@ function sortByNet<T>(rows: T[], order: PnlSort, netValue: (row: T) => number | 
 
 type PnlEntry = { row: SymbolPnlRow } | { dividend: DividendBySymbol };
 
+// 没有平仓的标的不计入。任一股息缺汇率时返回 null，不给出偏低的合计。
+function entriesNet(entries: PnlEntry[]): number | null {
+  const netValues = entries.flatMap((entry) => {
+    if ("dividend" in entry) {
+      return [entry.dividend.net_cny == null ? null : toNumber(entry.dividend.net_cny)];
+    }
+    return entry.row.trades.length ? [entry.row.netGainCny] : [];
+  });
+  return netValues.length && netValues.every((value) => value !== null)
+    ? netValues.reduce((sum, value) => sum + value, 0)
+    : null;
+}
+
 function groupByUnderlying(entries: PnlEntry[], order: PnlSort) {
   const groups = new Map<string, PnlEntry[]>();
   for (const entry of entries) {
@@ -993,18 +1008,7 @@ function groupByUnderlying(entries: PnlEntry[], order: PnlSort) {
     group.push(entry);
     groups.set(underlying, group);
   }
-  return sortByNet([...groups].map(([key, entries]) => {
-    const netValues = entries.flatMap((entry) => {
-      if ("dividend" in entry) {
-        return [entry.dividend.net_cny == null ? null : toNumber(entry.dividend.net_cny)];
-      }
-      return entry.row.trades.length ? [entry.row.netGainCny] : [];
-    });
-    const net = netValues.length && netValues.every((value) => value !== null)
-      ? netValues.reduce((sum, value) => sum + value, 0)
-      : null;
-    return { key, entries, net };
-  }), order, (group) => group.net);
+  return sortByNet([...groups].map(([key, entries]) => ({ key, entries, net: entriesNet(entries) })), order, (group) => group.net);
 }
 
 function SymbolPnlChart({ rows, dividends, lang }: { rows: SymbolPnlRow[]; dividends: DividendBySymbol[]; lang: Lang }) {
@@ -1022,9 +1026,9 @@ function SymbolPnlChart({ rows, dividends, lang }: { rows: SymbolPnlRow[]; divid
     ? groupByUnderlying([...stocks, ...options, ...dividendEntries], sort === "default" ? "gains" : sort)
       .map((group) => ({ ...group, label: group.key || t.unknownSymbol }))
     : [
-      { key: "stocks", label: t.stocks, entries: stocks },
-      { key: "options", label: t.options, entries: options },
-      { key: "dividends", label: t.dividends, entries: dividendEntries },
+      { key: "stocks", label: t.stocks, entries: stocks, net: entriesNet(stocks) },
+      { key: "options", label: t.options, entries: options, net: entriesNet(options) },
+      { key: "dividends", label: t.dividends, entries: dividendEntries, net: entriesNet(dividendEntries) },
     ];
   const positiveTotal = rows.reduce((sum, row) => sum + row.positiveGainCny, 0);
   const negativeTotal = rows.reduce((sum, row) => sum + row.negativeGainCny, 0);
@@ -1231,7 +1235,8 @@ function SymbolPnlChart({ rows, dividends, lang }: { rows: SymbolPnlRow[]; divid
               <PnlGroupHeading
                 id={headingId}
                 label={group.label}
-                total={"net" in group ? `${t.groupNet} · ${group.net == null ? "—" : money(group.net)}` : undefined}
+                totalLabel={grouping === "underlying" ? t.groupNet : t.categoryNet}
+                net={group.net}
               />
               <div className="divide-y divide-white/[0.05]">{group.entries.map(renderEntry)}</div>
             </section>
@@ -1242,14 +1247,19 @@ function SymbolPnlChart({ rows, dividends, lang }: { rows: SymbolPnlRow[]; divid
   );
 }
 
-function PnlGroupHeading({ id, label, total }: { id: string; label: string; total?: string }) {
+function PnlGroupHeading({ id, label, totalLabel, net }: { id: string; label: string; totalLabel: string; net: number | null }) {
   return (
     <h3
       id={id}
       className="flex flex-wrap items-center justify-between gap-2 border-b border-[color-mix(in_srgb,var(--text-secondary)_28%,transparent)] bg-[color-mix(in_srgb,var(--text-secondary)_16%,transparent)] px-4 py-3 font-heading text-sm font-semibold text-[var(--text-primary)]"
     >
       <span>{label}</span>
-      {total && <span className="font-mono text-xs font-normal text-[var(--text-secondary)]">{total}</span>}
+      <span className="font-mono text-xs font-normal text-[var(--text-secondary)]">
+        {totalLabel}{" "}
+        <span className={`text-sm font-semibold ${net == null ? "" : net < 0 ? "text-[var(--red)]" : "text-[var(--green)]"}`}>
+          {net == null ? "—" : money(net)}
+        </span>
+      </span>
     </h3>
   );
 }
