@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from app.analysis.tax_calculator import (
+    EXERCISE_BUY_STOCK,
     FxBook,
     _calculate_annual_sell_amount,
     _calculate_dividends,
@@ -9,6 +10,7 @@ from app.analysis.tax_calculator import (
     _calculate_position_quantities,
     _calculate_sales,
     _dedupe_cashflows,
+    _match_put_assignments,
     _scheme_from_sales,
 )
 from app.models import TaxCashFlow, TaxExecution, TaxFxRate, TaxOrder
@@ -276,6 +278,49 @@ def test_expired_short_without_settlement_stays_pending() -> None:
     assert sales == []
     assert positions[0]["status"] == "settlement_pending"
     assert positions[0]["net_premium"] == "1000.00"
+
+
+def test_buy_stock_exercise_settles_a_unique_short_put() -> None:
+    put = "NVDA270115P225000.US"
+    stock = "NVDA.US"
+    trades = [
+        _execution("put-sale", "s1", put, "2026-10-14", "14.55", "2"),
+        _execution("regular-buy", "b1", stock, "2026-11-11", "225", "100"),
+        _execution("assigned-buy", "b2", stock, "2026-11-20", "225", "100"),
+    ]
+    orders = {
+        "s1": _order("s1", put, "Sell", "2"),
+        "b1": _order("b1", stock, "Buy", "100"),
+        "b2": _order("b2", stock, "Buy", "100"),
+    }
+    payment = TaxCashFlow(
+        transaction_flow_name=EXERCISE_BUY_STOCK, balance=Decimal("-22500"),
+        currency="USD", business_time=trades[-1].trade_done_at, description="NVDA",
+    )
+    assert _match_put_assignments(trades, orders, []) == {}
+    assignments = _match_put_assignments(trades, orders, [payment, payment])
+    assert assignments == {"assigned-buy": put}
+    assert _calculate_position_quantities(trades, orders, 2026, assignments) == {
+        put: Decimal("-100"), stock: Decimal("200"),
+    }
+    for method in ("fifo", "lifo", "weighted_average", "highest_cost"):
+        open_options: list[dict] = []
+        assignment_rows: list[dict] = []
+        sales = _calculate_sales(
+            trades, orders, {"s1": Decimal("4.14")}, _fx(), 2026, method, date(2026, 5, 31),
+            short_options=open_options, assignments_by_trade=assignments, option_assignments=assignment_rows,
+        )
+        assert sales == []
+        assert open_options[0]["contracts"] == "1.00"
+        assert open_options[0]["net_premium"] == "1452.93"
+        assert assignment_rows[0]["net_premium"] == "1452.93"
+        assert assignment_rows[0]["net_premium_cny"] == "10461.10"
+        assert assignment_rows[0]["stock_quantity"] == "100.00"
+
+    call = "NVDA270115C225000.US"
+    trades.insert(1, _execution("call-buy", "b3", call, "2026-10-20", "14", "1"))
+    orders["b3"] = _order("b3", call, "Buy", "1")
+    assert _match_put_assignments(trades, orders, [payment]) == {}
 
 
 def test_position_quantities_can_use_all_imported_executions_for_current_position() -> None:

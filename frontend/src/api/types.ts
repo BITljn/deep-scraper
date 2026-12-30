@@ -215,6 +215,16 @@ export interface TaxCostTraceSale {
 }
 
 export interface TaxReport {
+  option_assignments?: {
+    symbol: string;
+    stock_symbol: string;
+    stock_quantity: string;
+    stock_price: string;
+    currency: string;
+    net_premium: string;
+    net_premium_cny?: string | null;
+    assigned_at: string;
+  }[];
   short_options?: {
     symbol: string;
     contracts: number | string;
@@ -244,6 +254,7 @@ export interface TaxReport {
     dividend_tax_cny: number | string;
     foreign_tax_paid_cny: number | string;
     dividend_income_by_country: Record<string, number | string>;
+    by_symbol?: { symbol: string; gross_cny: string | null; withheld_cny: string | null; net_cny: string | null }[];
     cash_by_currency?: Record<string, { gross: string; withheld: string; net: string }>;
   };
   money_market: {

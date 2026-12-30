@@ -69,3 +69,10 @@ def test_dividends_preserve_native_gross_withheld_and_net() -> None:
     result = _calculate_dividends(_dedupe_cashflows(flows + flows), _fx(), date(2025, 12, 31))
     assert result["cash_by_currency"] == {"USD": {"gross": "546.78", "withheld": "20.34", "net": "526.44"}}
     assert list(result["dividend_income_by_country"]) == ["US"]
+    assert result["by_symbol"] == [{
+        "symbol": "EWY.US", "gross_cny": "3843.86", "withheld_cny": "142.99", "net_cny": "3700.87",
+    }]
+    missing_fx = _calculate_dividends(flows, FxBook([]), date(2025, 12, 31))
+    assert missing_fx["by_symbol"] == [{
+        "symbol": "EWY.US", "gross_cny": None, "withheld_cny": None, "net_cny": None,
+    }]

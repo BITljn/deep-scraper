@@ -1,12 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
+import * as Tooltip from "@radix-ui/react-tooltip";
 import { motion } from "framer-motion";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { fetchTaxReport } from "@/api/tax";
 import type { TaxCostTraceMatch, TaxCostTraceSale, TaxReport, TaxScheme } from "@/api/types";
 import { toNumber } from "@/lib/format";
 
 type Lang = "en" | "zh";
+type OptionOpeningSide = "Buy" | "Sell";
+type ShortOption = NonNullable<TaxReport["short_options"]>[number];
+type OptionAssignment = NonNullable<TaxReport["option_assignments"]>[number];
+type DividendBySymbol = NonNullable<TaxReport["dividends"]["by_symbol"]>[number];
+type PnlSort = "default" | "gains" | "losses";
+type PnlGrouping = "category" | "underlying";
+
+const US_OPTION_SYMBOL = /^([A-Z.]+)\d{6}([CP])\d+\.US$/i;
 
 const copy = {
   en: {
@@ -22,12 +32,39 @@ const copy = {
     positiveGain: "Positive gains",
     negativeGain: "Negative gains",
     actualLossOffset: "Actual loss offset",
-    symbolPnlChart: "Symbol P/L map",
+    symbolPnlChart: "Gains, losses and dividends by symbol",
+    stocks: "Stocks",
+    options: "Options",
+    dividends: "Dividends",
+    sortBy: "Sort by",
+    groupBy: "Group by",
+    byCategory: "By category",
+    byUnderlying: "By underlying",
+    groupNet: "Underlying net",
+    defaultSort: "Default",
+    gainsFirst: "Highest net gain first",
+    lossesFirst: "Largest net loss first",
+    grossDividend: "Gross dividend",
+    dividendWithheld: "Dividend withholding and fees",
+    netDividend: "Net dividend",
+    unknownSymbol: "Unknown symbol",
+    missingDividendFx: "FX rate unavailable",
     closedPosition: "Closed",
     openPosition: "Open",
-    netGain: "Net gain",
+    pendingSettlement: "Settlement unverified",
+    netGain: "Realized net gain",
+    openPremium: "Open net premium",
+    assignmentPremium: "Assigned net premium",
+    assigned: "Assigned",
+    assignmentTaxReview: "Tax treatment pending review",
+    missingPremiumFx: "FX rate unavailable",
+    noRealizedGain: "No realized gain yet",
     remainingShares: "Remaining shares",
+    remainingContracts: "Remaining contracts",
+    closedContracts: "Closed contracts",
+    unknownDirection: "Direction unverified",
     viewTrades: "View trades",
+    hideTrades: "Hide trades",
     positiveGainSummary: "Positive gains by symbol",
     negativeGainSummary: "Negative gains by symbol",
     summaryTotal: "Total",
@@ -82,12 +119,39 @@ const copy = {
     positiveGain: "正收益合计",
     negativeGain: "负收益合计",
     actualLossOffset: "实际抵扣亏损",
-    symbolPnlChart: "股票维度盈亏示意图",
+    symbolPnlChart: "标的盈亏与股息",
+    stocks: "股票",
+    options: "期权",
+    dividends: "股息",
+    sortBy: "排序",
+    groupBy: "分组",
+    byCategory: "按类别",
+    byUnderlying: "按标的",
+    groupNet: "标的净额",
+    defaultSort: "默认顺序",
+    gainsFirst: "净收益优先",
+    lossesFirst: "净亏损优先",
+    grossDividend: "股息毛额",
+    dividendWithheld: "股息预扣税及费用",
+    netDividend: "股息净额",
+    unknownSymbol: "未识别标的",
+    missingDividendFx: "缺少折算汇率",
     closedPosition: "已清仓",
     openPosition: "持仓中",
-    netGain: "净收益",
+    pendingSettlement: "到期待核对",
+    netGain: "已实现净收益",
+    openPremium: "未平仓净权利金",
+    assignmentPremium: "已指派净权利金",
+    assigned: "已被指派",
+    assignmentTaxReview: "税务处理待核对",
+    missingPremiumFx: "缺少折算汇率",
+    noRealizedGain: "暂无已实现损益",
     remainingShares: "剩余持仓",
+    remainingContracts: "剩余持仓",
+    closedContracts: "已平仓张数",
+    unknownDirection: "方向待核对",
     viewTrades: "查看交易",
+    hideTrades: "收起交易",
     positiveGainSummary: "正收益按股票汇总",
     negativeGainSummary: "负收益按股票汇总",
     summaryTotal: "总额",
@@ -185,6 +249,18 @@ export function CrsTaxCostTrace() {
   const lang: Lang = params.get("lang") === "en" ? "en" : "zh";
   const t = copy[lang];
   const [showTaxReport, setShowTaxReport] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+
+  useEffect(() => {
+    const beforePrint = () => flushSync(() => setIsPrinting(true));
+    const afterPrint = () => setIsPrinting(false);
+    window.addEventListener("beforeprint", beforePrint);
+    window.addEventListener("afterprint", afterPrint);
+    return () => {
+      window.removeEventListener("beforeprint", beforePrint);
+      window.removeEventListener("afterprint", afterPrint);
+    };
+  }, []);
 
   const reportQuery = useQuery({
     queryKey: ["tax-report", year],
@@ -192,6 +268,7 @@ export function CrsTaxCostTrace() {
   });
 
   const scheme = reportQuery.data?.schemes.find((item) => item.scheme_key === schemeKey) ?? null;
+  const dividendRows = reportQuery.data?.dividends.by_symbol ?? [];
   const trace = scheme?.cost_trace ?? [];
   const reportRows = useMemo(() => buildReportRows(trace), [trace]);
   const lossOffsetCny = reportQuery.data && scheme ? calculateLossOffsetCny(reportQuery.data, scheme) : 0;
@@ -199,8 +276,14 @@ export function CrsTaxCostTrace() {
   const positiveGainRows = useMemo(() => buildPositiveGainSummary(trace), [trace]);
   const negativeGainRows = useMemo(() => buildNegativeGainSummary(trace), [trace]);
   const symbolPnlRows = useMemo(
-    () => buildSymbolPnlRows(trace, reportQuery.data?.current_position_quantities ?? reportQuery.data?.position_quantities),
-    [trace, reportQuery.data?.current_position_quantities, reportQuery.data?.position_quantities],
+    () => buildSymbolPnlRows(
+      trace,
+      reportQuery.data?.current_position_quantities ?? reportQuery.data?.position_quantities,
+      reportQuery.data?.short_options,
+      reportQuery.data?.option_assignments,
+    ),
+    [trace, reportQuery.data?.current_position_quantities, reportQuery.data?.position_quantities,
+      reportQuery.data?.short_options, reportQuery.data?.option_assignments],
   );
   const negativeGainCny = useMemo(
     () => negativeGainRows.reduce((sum, row) => sum + row.totalGainCny, 0),
@@ -253,7 +336,9 @@ export function CrsTaxCostTrace() {
 
       {!showTaxReport && (
         <>
-          <SymbolPnlChart rows={symbolPnlRows} lang={lang} />
+          <Tooltip.Provider delayDuration={150} disableHoverableContent>
+            <SymbolPnlChart rows={symbolPnlRows} dividends={dividendRows} lang={lang} />
+          </Tooltip.Provider>
           <GainSummary rows={positiveGainRows} lang={lang} title={t.positiveGainSummary} tone="green" />
           <GainSummary rows={negativeGainRows} lang={lang} title={t.negativeGainSummary} tone="red" />
         </>
@@ -263,19 +348,16 @@ export function CrsTaxCostTrace() {
         <ChinaUsTaxReport report={reportQuery.data} scheme={scheme} rows={reportRows} />
       )}
 
-      <section className="glass-card overflow-hidden">
-        {reportQuery.isLoading && <p className="p-4 font-mono text-xs text-[var(--text-secondary)]">{t.loading}</p>}
-        {!reportQuery.isLoading && !trace.length && (
-          <p className="p-4 font-mono text-xs text-[var(--text-secondary)]">{t.missing}</p>
-        )}
-        {!!trace.length && (
-          <div className="divide-y divide-white/[0.06]">
-            {trace.map((sale) => (
-              <SaleTrace key={saleKey(sale)} sale={sale} lang={lang} anchorId={saleAnchorId(saleKey(sale))} />
-            ))}
-          </div>
-        )}
-      </section>
+      {(reportQuery.isLoading || (!symbolPnlRows.length && !dividendRows.length)) && (
+        <p className="glass-card p-4 font-mono text-xs text-[var(--text-secondary)]">
+          {reportQuery.isLoading ? t.loading : t.missing}
+        </p>
+      )}
+      {isPrinting && trace.length > 0 && (
+        <section className="glass-card hidden divide-y divide-white/[0.06] print:block">
+          {trace.map((sale) => <SaleTrace key={saleKey(sale)} sale={sale} lang={lang} />)}
+        </section>
+      )}
     </motion.div>
   );
 }
@@ -310,13 +392,17 @@ interface PositiveGainSummaryRow {
 
 interface SymbolPnlRow {
   symbol: string;
-  firstSaleKey: string;
+  trades: TaxCostTraceSale[];
   positiveGainCny: number;
   negativeGainCny: number;
   netGainCny: number;
   soldQuantity: number;
   remainingQuantity: number;
   isClosed: boolean;
+  openingSides: Set<OptionOpeningSide>;
+  shortOption?: ShortOption;
+  assignments: OptionAssignment[];
+  assignmentPremiumCny: number | null;
 }
 
 function buildReportRows(trace: TaxCostTraceSale[]): ReportRow[] {
@@ -406,19 +492,33 @@ function buildNegativeGainSummary(trace: TaxCostTraceSale[]): PositiveGainSummar
 function buildSymbolPnlRows(
   trace: TaxCostTraceSale[],
   positionQuantities?: Record<string, number | string>,
+  shortOptions: ShortOption[] = [],
+  assignments: OptionAssignment[] = [],
 ): SymbolPnlRow[] {
   const bySymbol = new Map<string, SymbolPnlRow>();
-  trace.forEach((sale) => {
-    const current = bySymbol.get(sale.symbol) ?? {
-      symbol: sale.symbol,
-      firstSaleKey: saleKey(sale),
+  function getRow(symbol: string): SymbolPnlRow {
+    const existing = bySymbol.get(symbol);
+    if (existing) return existing;
+    const row: SymbolPnlRow = {
+      symbol,
+      trades: [],
+      assignments: [],
+      assignmentPremiumCny: null,
       positiveGainCny: 0,
       negativeGainCny: 0,
       netGainCny: 0,
       soldQuantity: 0,
       remainingQuantity: 0,
       isClosed: true,
+      openingSides: new Set<OptionOpeningSide>(),
     };
+    bySymbol.set(symbol, row);
+    return row;
+  }
+
+  trace.forEach((sale) => {
+    const current = getRow(sale.symbol);
+    current.trades.push(sale);
     const gain = toNumber(sale.gain_cny);
     if (gain >= 0) {
       current.positiveGainCny += gain;
@@ -426,25 +526,44 @@ function buildSymbolPnlRows(
       current.negativeGainCny += gain;
     }
     current.netGainCny += gain;
-    current.soldQuantity += toNumber(sale.matched_quantity);
-    bySymbol.set(sale.symbol, current);
+    const matchedQuantity = toNumber(sale.matched_quantity);
+    current.soldQuantity += matchedQuantity;
+    if (matchedQuantity > 0) {
+      current.openingSides.add(sale.realization === "buy_to_close" ? "Sell" : "Buy");
+    }
+  });
+
+  shortOptions.forEach((position) => {
+    const row = getRow(position.symbol);
+    row.shortOption = position;
+    row.openingSides.add("Sell");
+  });
+
+  assignments.forEach((assignment) => {
+    const row = getRow(assignment.symbol);
+    row.assignments.push(assignment);
+    row.openingSides.add("Sell");
+    if (assignment.net_premium_cny != null) {
+      row.assignmentPremiumCny = (row.assignmentPremiumCny ?? 0) + toNumber(assignment.net_premium_cny);
+    }
   });
 
   bySymbol.forEach((row) => {
-    const remaining = toNumber(positionQuantities?.[row.symbol] ?? 0);
+    const remaining = row.shortOption
+      ? -100 * toNumber(row.shortOption.contracts)
+      : toNumber(positionQuantities?.[row.symbol] ?? 0);
     row.remainingQuantity = remaining;
     row.isClosed = Math.abs(remaining) <= 0.005;
   });
 
-  return Array.from(bySymbol.values()).sort((a, b) => Math.abs(b.netGainCny) - Math.abs(a.netGainCny));
+  return Array.from(bySymbol.values()).sort((a, b) =>
+    Number(Boolean(b.shortOption || b.assignments.length)) - Number(Boolean(a.shortOption || a.assignments.length))
+    || Math.abs(b.netGainCny) - Math.abs(a.netGainCny),
+  );
 }
 
 function saleKey(sale: TaxCostTraceSale): string {
   return `${sale.index}-${sale.symbol}-${sale.sell_trade_id}`;
-}
-
-function saleAnchorId(key: string): string {
-  return `sale-trace-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 }
 
 function calculatePositiveGainCny(trace: TaxCostTraceSale[]): number {
@@ -852,22 +971,240 @@ function ReportSplit({ label, value, accent }: { label: string; value: string; a
   );
 }
 
-function SymbolPnlChart({ rows, lang }: { rows: SymbolPnlRow[]; lang: Lang }) {
+function sortByNet<T>(rows: T[], order: PnlSort, netValue: (row: T) => number | null): T[] {
+  if (order === "default") return rows;
+  return [...rows].sort((a, b) => {
+    const left = netValue(a);
+    const right = netValue(b);
+    if (left === null) return right === null ? 0 : 1;
+    if (right === null) return -1;
+    return order === "gains" ? right - left : left - right;
+  });
+}
+
+type PnlEntry = { row: SymbolPnlRow } | { dividend: DividendBySymbol };
+
+function groupByUnderlying(entries: PnlEntry[], order: PnlSort) {
+  const groups = new Map<string, PnlEntry[]>();
+  for (const entry of entries) {
+    const symbol = ("row" in entry ? entry.row.symbol : entry.dividend.symbol).toUpperCase();
+    const underlying = US_OPTION_SYMBOL.exec(symbol)?.[1] ?? symbol.replace(/\.US$/, "");
+    const group = groups.get(underlying) ?? [];
+    group.push(entry);
+    groups.set(underlying, group);
+  }
+  return sortByNet([...groups].map(([key, entries]) => {
+    const netValues = entries.flatMap((entry) => {
+      if ("dividend" in entry) {
+        return [entry.dividend.net_cny == null ? null : toNumber(entry.dividend.net_cny)];
+      }
+      return entry.row.trades.length ? [entry.row.netGainCny] : [];
+    });
+    const net = netValues.length && netValues.every((value) => value !== null)
+      ? netValues.reduce((sum, value) => sum + value, 0)
+      : null;
+    return { key, entries, net };
+  }), order, (group) => group.net);
+}
+
+function SymbolPnlChart({ rows, dividends, lang }: { rows: SymbolPnlRow[]; dividends: DividendBySymbol[]; lang: Lang }) {
   const t = copy[lang];
-  if (!rows.length) return null;
+  const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
+  const [sort, setSort] = useState<PnlSort>("gains");
+  const [grouping, setGrouping] = useState<PnlGrouping>("category");
+  if (!rows.length && !dividends.length) return null;
+  const sortedRows = sortByNet(rows, sort, (row) => row.trades.length ? row.netGainCny : null);
+  const sortedDividends = sortByNet(dividends, sort, (row) => row.net_cny == null ? null : toNumber(row.net_cny));
+  const stocks = sortedRows.filter((row) => !US_OPTION_SYMBOL.test(row.symbol)).map((row) => ({ row }));
+  const options = sortedRows.filter((row) => US_OPTION_SYMBOL.test(row.symbol)).map((row) => ({ row }));
+  const dividendEntries = sortedDividends.map((dividend) => ({ dividend }));
+  const groups = grouping === "underlying"
+    ? groupByUnderlying([...stocks, ...options, ...dividendEntries], sort === "default" ? "gains" : sort)
+      .map((group) => ({ ...group, label: group.key || t.unknownSymbol }))
+    : [
+      { key: "stocks", label: t.stocks, entries: stocks },
+      { key: "options", label: t.options, entries: options },
+      { key: "dividends", label: t.dividends, entries: dividendEntries },
+    ];
   const positiveTotal = rows.reduce((sum, row) => sum + row.positiveGainCny, 0);
   const negativeTotal = rows.reduce((sum, row) => sum + row.negativeGainCny, 0);
   const netTotal = positiveTotal + negativeTotal;
   const maxAbs = Math.max(
     1,
-    ...rows.map((row) => Math.max(Math.abs(row.positiveGainCny), Math.abs(row.negativeGainCny), Math.abs(row.netGainCny))),
+    ...rows.map((row) => Math.max(Math.abs(row.positiveGainCny), Math.abs(row.negativeGainCny), Math.abs(row.assignmentPremiumCny ?? 0))),
+    ...dividends.map((row) => Math.max(toNumber(row.gross_cny), toNumber(row.withheld_cny))),
   );
+
+  function renderEntry(item: PnlEntry) {
+    if ("dividend" in item) {
+      return <DividendPnlRow key={`dividend-${item.dividend.symbol}`} row={item.dividend} maxAbs={maxAbs} lang={lang} />;
+    }
+    const { row } = item;
+    const expanded = expandedSymbol === row.symbol;
+    const panelId = `symbol-trades-${row.symbol}`;
+    const hasTrades = row.trades.length > 0;
+    const premium = row.assignmentPremiumCny;
+    const optionCode = US_OPTION_SYMBOL.exec(row.symbol)?.[2]?.toUpperCase();
+    const optionType = optionCode === "C" ? "Call" : optionCode === "P" ? "Put" : null;
+    const directionLabel = [...row.openingSides].sort().join(" / ");
+    return (
+      <div key={row.symbol} className="grid gap-3 p-4 lg:grid-cols-[185px_minmax(0,1fr)_220px] lg:items-center">
+        <div className="min-w-0">
+          <div className="break-all font-mono text-sm font-semibold text-[var(--text-primary)]">{row.symbol}</div>
+          {optionType && (
+            <p className="mt-1 font-mono text-xs text-[var(--text-primary)]">
+              {optionType} · {directionLabel || t.unknownDirection}
+            </p>
+          )}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {(!row.assignments.length || !row.isClosed) && <span
+              className={`rounded-sm border px-2 py-0.5 font-mono text-[10px] ${
+                row.isClosed
+                  ? "border-[var(--cyan)]/35 bg-[var(--cyan)]/10 text-[var(--cyan)]"
+                  : "border-[var(--amber)]/35 bg-[var(--amber)]/10 text-[var(--amber)]"
+              }`}
+            >
+              {row.shortOption?.status === "settlement_pending" ? t.pendingSettlement : row.isClosed ? t.closedPosition : t.openPosition}
+            </span>}
+            {row.assignments.length > 0 && (
+              <span className="rounded-sm border border-[var(--cyan)]/35 bg-[var(--cyan)]/10 px-2 py-0.5 font-mono text-[10px] text-[var(--cyan)]">
+                {t.assigned}
+              </span>
+            )}
+            {!row.isClosed && (
+              <span className="font-mono text-[10px] text-[var(--text-secondary)]">
+                {optionType
+                  ? `${t.remainingContracts}: ${row.remainingQuantity < 0 ? "Sell" : "Buy"} ${compactNumber(Math.abs(row.remainingQuantity) / 100)}${lang === "zh" ? " 张" : ""}`
+                  : `${t.remainingShares}: ${compactNumber(row.remainingQuantity)}`}
+              </span>
+            )}
+            {hasTrades && (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={panelId}
+                onClick={() => setExpandedSymbol(expanded ? null : row.symbol)}
+                className="no-print rounded-sm border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-[var(--cyan)] transition-colors hover:border-[var(--cyan)]/40"
+              >
+                {expanded ? t.hideTrades : t.viewTrades}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="min-w-0 space-y-2">
+          {hasTrades && (
+            <PnlBar
+              positive={row.positiveGainCny}
+              negative={row.negativeGainCny}
+              maxAbs={maxAbs}
+              positiveLabel={t.positiveGain}
+              negativeLabel={t.negativeGain}
+            />
+          )}
+          {row.assignments.length > 0 ? (
+            <div className="space-y-1">
+              {premium != null && (
+                <PnlBar
+                  positive={Math.max(premium, 0)}
+                  negative={Math.min(premium, 0)}
+                  maxAbs={maxAbs}
+                  positiveLabel={t.assignmentPremium}
+                  negativeLabel={t.assignmentPremium}
+                />
+              )}
+              <p className="font-mono text-xs text-[var(--text-secondary)] lg:text-center">
+                {t.assignmentPremium} · {premium == null ? t.missingPremiumFx : money(premium)} · {t.assignmentTaxReview}
+              </p>
+            </div>
+          ) : !hasTrades && (
+            <p className="font-mono text-xs text-[var(--text-secondary)] lg:text-center">{t.noRealizedGain}</p>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-2 font-mono text-xs lg:text-right">
+          {hasTrades && (
+            <>
+              <div>
+                <p className="text-[var(--text-secondary)]">{t.netGain}</p>
+                <p className={row.netGainCny >= 0 ? "text-[var(--green)]" : "text-[var(--red)]"}>{money(row.netGainCny)}</p>
+              </div>
+              <div>
+                <p className="text-[var(--text-secondary)]">{optionType ? t.closedContracts : t.totalShares}</p>
+                <p className="text-[var(--text-primary)]">{compactNumber(optionType ? row.soldQuantity / 100 : row.soldQuantity)}</p>
+              </div>
+            </>
+          )}
+          {row.shortOption && (
+            <div className="col-span-2">
+              <p className="text-[var(--text-secondary)]">{t.openPremium}</p>
+              <p className="text-[var(--text-primary)]">
+                {compactNumber(row.shortOption.net_premium)} {row.shortOption.currency}
+              </p>
+            </div>
+          )}
+          {row.assignments.map((assignment, index) => {
+            const netPremium = toNumber(assignment.net_premium);
+            const color = netPremium > 0 ? "text-[var(--green)]"
+              : netPremium < 0 ? "text-[var(--red)]" : "text-[var(--text-primary)]";
+            return (
+              <div key={`${assignment.assigned_at}-${index}`} className="col-span-2">
+                <p className="text-[var(--text-secondary)]">{t.assignmentPremium}</p>
+                <p className={color}>
+                  {compactNumber(netPremium)} {assignment.currency}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+        {row.assignments.length > 0 && (
+          <ul className="space-y-1 font-mono text-xs text-[var(--text-secondary)] lg:col-span-3">
+            {row.assignments.map((assignment, index) => (
+              <li key={`${assignment.assigned_at}-${index}`}>
+                {dateOnly(assignment.assigned_at)} · Buy {assignment.stock_symbol}
+                {" · "}{compactNumber(assignment.stock_quantity)} {lang === "zh" ? "股" : "shares"}
+                {" @ "}{compactNumber(assignment.stock_price)} {assignment.currency}
+              </li>
+            ))}
+          </ul>
+        )}
+        <div
+          id={panelId}
+          hidden={!expanded}
+          className="no-print min-w-0 divide-y divide-white/[0.06] rounded-md border border-white/[0.06] lg:col-span-3"
+        >
+          {expanded && row.trades.map((sale) => <SaleTrace key={saleKey(sale)} sale={sale} lang={lang} />)}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <section className="glass-card overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] p-4">
         <h2 className="font-heading text-sm font-semibold text-[var(--text-primary)]">{t.symbolPnlChart}</h2>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-[var(--text-secondary)]">
+          <label className="no-print inline-flex items-center gap-2">
+            {t.groupBy}
+            <select
+              value={grouping}
+              onChange={(event) => setGrouping(event.target.value as PnlGrouping)}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[var(--text-primary)]"
+            >
+              <option value="category">{t.byCategory}</option>
+              <option value="underlying">{t.byUnderlying}</option>
+            </select>
+          </label>
+          <label className="no-print inline-flex items-center gap-2">
+            {t.sortBy}
+            <select
+              value={grouping === "underlying" && sort === "default" ? "gains" : sort}
+              onChange={(event) => setSort(event.target.value as PnlSort)}
+              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[var(--text-primary)]"
+            >
+              {grouping === "category" && <option value="default">{t.defaultSort}</option>}
+              <option value="gains">{t.gainsFirst}</option>
+              <option value="losses">{t.lossesFirst}</option>
+            </select>
+          </label>
           <span>
             {t.positiveGain}: <span className="text-[var(--green)]">{money(positiveTotal)}</span>
           </span>
@@ -879,63 +1216,22 @@ function SymbolPnlChart({ rows, lang }: { rows: SymbolPnlRow[]; lang: Lang }) {
           </span>
         </div>
       </div>
-      <div className="divide-y divide-white/[0.05]">
-        {rows.map((row) => {
-          const positiveWidth = `${Math.min(50, (Math.abs(row.positiveGainCny) / maxAbs) * 50)}%`;
-          const negativeWidth = `${Math.min(50, (Math.abs(row.negativeGainCny) / maxAbs) * 50)}%`;
+      <div className="space-y-4 p-3 sm:space-y-5 sm:p-4">
+        {groups.filter((group) => group.entries.length).map((group) => {
+          const headingId = `pnl-group-${group.key || "unknown"}`;
           return (
-            <div key={row.symbol} className="grid gap-3 p-4 lg:grid-cols-[150px_minmax(0,1fr)_220px] lg:items-center">
-              <div className="min-w-0">
-                <div className="font-mono text-sm font-semibold text-[var(--text-primary)]">{row.symbol}</div>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <span
-                    className={`rounded-sm border px-2 py-0.5 font-mono text-[10px] ${
-                      row.isClosed
-                        ? "border-[var(--cyan)]/35 bg-[var(--cyan)]/10 text-[var(--cyan)]"
-                        : "border-[var(--amber)]/35 bg-[var(--amber)]/10 text-[var(--amber)]"
-                    }`}
-                  >
-                    {row.isClosed ? t.closedPosition : t.openPosition}
-                  </span>
-                  {!row.isClosed && (
-                    <span className="font-mono text-[10px] text-[var(--text-secondary)]">
-                      {t.remainingShares}: {compactNumber(row.remainingQuantity)}
-                    </span>
-                  )}
-                  <a
-                    href={`#${saleAnchorId(row.firstSaleKey)}`}
-                    className="rounded-sm border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-[var(--cyan)] transition-colors hover:border-[var(--cyan)]/40"
-                  >
-                    {t.viewTrades}
-                  </a>
-                </div>
-              </div>
-              <div className="relative h-8 rounded-md border border-white/[0.06] bg-white/[0.025]">
-                <div className="absolute left-1/2 top-1 h-6 w-px bg-white/[0.18]" />
-                {row.negativeGainCny < 0 && (
-                  <div
-                    className="absolute right-1/2 top-2 h-4 rounded-l-sm bg-[var(--red)]/70"
-                    style={{ width: negativeWidth }}
-                  />
-                )}
-                {row.positiveGainCny > 0 && (
-                  <div
-                    className="absolute left-1/2 top-2 h-4 rounded-r-sm bg-[var(--green)]/70"
-                    style={{ width: positiveWidth }}
-                  />
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2 font-mono text-xs lg:text-right">
-                <div>
-                  <p className="text-[var(--text-secondary)]">{t.netGain}</p>
-                  <p className={row.netGainCny >= 0 ? "text-[var(--green)]" : "text-[var(--red)]"}>{money(row.netGainCny)}</p>
-                </div>
-                <div>
-                  <p className="text-[var(--text-secondary)]">{t.totalShares}</p>
-                  <p className="text-[var(--text-primary)]">{compactNumber(row.soldQuantity)}</p>
-                </div>
-              </div>
-            </div>
+            <section
+              key={group.key}
+              aria-labelledby={headingId}
+              className="overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--text-secondary)_38%,transparent)]"
+            >
+              <PnlGroupHeading
+                id={headingId}
+                label={group.label}
+                total={"net" in group ? `${t.groupNet} · ${group.net == null ? "—" : money(group.net)}` : undefined}
+              />
+              <div className="divide-y divide-white/[0.05]">{group.entries.map(renderEntry)}</div>
+            </section>
           );
         })}
       </div>
@@ -943,13 +1239,94 @@ function SymbolPnlChart({ rows, lang }: { rows: SymbolPnlRow[]; lang: Lang }) {
   );
 }
 
-function SaleTrace({ sale, lang, anchorId }: { sale: TaxCostTraceSale; lang: Lang; anchorId: string }) {
+function PnlGroupHeading({ id, label, total }: { id: string; label: string; total?: string }) {
+  return (
+    <h3
+      id={id}
+      className="flex flex-wrap items-center justify-between gap-2 border-b border-[color-mix(in_srgb,var(--text-secondary)_28%,transparent)] bg-[color-mix(in_srgb,var(--text-secondary)_16%,transparent)] px-4 py-3 font-heading text-sm font-semibold text-[var(--text-primary)]"
+    >
+      <span>{label}</span>
+      {total && <span className="font-mono text-xs font-normal text-[var(--text-secondary)]">{total}</span>}
+    </h3>
+  );
+}
+
+function DividendPnlRow({ row, maxAbs, lang }: { row: DividendBySymbol; maxAbs: number; lang: Lang }) {
+  const t = copy[lang];
+  return (
+    <div className="grid gap-3 p-4 lg:grid-cols-[185px_minmax(0,1fr)_220px] lg:items-center">
+      <p className="break-all font-mono text-sm font-semibold text-[var(--text-primary)]">
+        {row.symbol || t.unknownSymbol} · {t.dividends}
+      </p>
+      {row.net_cny == null ? (
+        <p className="font-mono text-xs text-[var(--text-secondary)] lg:text-center">{t.missingDividendFx}</p>
+      ) : (
+        <PnlBar
+          positive={toNumber(row.gross_cny)}
+          negative={-toNumber(row.withheld_cny)}
+          maxAbs={maxAbs}
+          positiveLabel={t.grossDividend}
+          negativeLabel={t.dividendWithheld}
+        />
+      )}
+      <div className="font-mono text-xs lg:text-right">
+        <p className="text-[var(--text-secondary)]">{t.netDividend}</p>
+        <p className="text-[var(--text-primary)]">{row.net_cny == null ? "—" : money(row.net_cny)}</p>
+      </div>
+    </div>
+  );
+}
+
+function PnlBar({ positive, negative, maxAbs, positiveLabel, negativeLabel }: {
+  positive: number;
+  negative: number;
+  maxAbs: number;
+  positiveLabel: string;
+  negativeLabel: string;
+}) {
+  return (
+    <div className="relative h-8 rounded-md border border-white/[0.06] bg-white/[0.025]">
+      <div className="absolute left-1/2 top-1 h-6 w-px bg-white/[0.18]" />
+      {negative < 0 && (
+        <PnlSegment
+          className="absolute right-1/2 top-2 h-4 rounded-l-sm bg-[var(--red)]/70"
+          width={(Math.abs(negative) / maxAbs) * 50}
+          text={`${negativeLabel} ${money(negative)}`}
+        />
+      )}
+      {positive > 0 && (
+        <PnlSegment
+          className="absolute left-1/2 top-2 h-4 rounded-r-sm bg-[var(--green)]/70"
+          width={(positive / maxAbs) * 50}
+          text={`${positiveLabel} ${money(positive)}`}
+        />
+      )}
+    </div>
+  );
+}
+
+function PnlSegment({ className, width, text }: { className: string; width: number; text: string }) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
+        <span role="img" aria-label={text} tabIndex={0} className={className} style={{ width: `${width}%` }} />
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content sideOffset={6} className="no-print z-50 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-xs text-[var(--text-primary)] shadow-lg">
+          {text}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+}
+
+function SaleTrace({ sale, lang }: { sale: TaxCostTraceSale; lang: Lang }) {
   const t = copy[lang];
   const short = sale.realization === "buy_to_close";
   const close = lang === "zh" ? "买回平仓" : "Buy to close";
   const open = lang === "zh" ? "卖出开仓" : "Sell to open";
   return (
-    <div id={anchorId} className="print-sale-block scroll-mt-6 space-y-3 p-4">
+    <div className="print-sale-block space-y-3 p-4">
       <div className="grid grid-cols-2 gap-3 font-mono text-xs md:grid-cols-4 lg:grid-cols-8">
         <MiniStat label={short ? close : t.sale} value={`${sale.index} · ${sale.symbol}`} />
         <MiniStat label={short ? (lang === "zh" ? "平仓日期" : "Close date") : t.sellTime} value={dateOnly(sale.sell_time)} />
