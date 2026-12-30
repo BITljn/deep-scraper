@@ -175,6 +175,7 @@ export interface TaxScheme {
   unmatched_sale_symbols?: string[];
   dividend_income_cny: number | string;
   dividend_tax_cny: number | string;
+  dividend_loss_offset_cny?: number;
   foreign_tax_paid_cny: number | string;
   foreign_tax_credit_used_cny: number | string;
   tax_due_cny: number | string;

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { fetchTaxReport } from "@/api/tax";
+import { applyDividendOffset } from "@/lib/dividendOffset";
 import type { TaxCostTraceMatch, TaxCostTraceSale, TaxReport, TaxScheme } from "@/api/types";
 import { toNumber } from "@/lib/format";
 
@@ -32,6 +33,7 @@ const copy = {
     positiveGain: "Positive gains",
     negativeGain: "Negative gains",
     actualLossOffset: "Actual loss offset",
+    dividendLossOffset: "Loss used against dividends",
     symbolPnlChart: "Gains, losses and dividends by symbol",
     stocks: "Stocks",
     options: "Options",
@@ -120,6 +122,7 @@ const copy = {
     positiveGain: "正收益合计",
     negativeGain: "负收益合计",
     actualLossOffset: "实际抵扣亏损",
+    dividendLossOffset: "用于抵扣股息的亏损",
     symbolPnlChart: "标的盈亏与股息",
     stocks: "股票",
     options: "期权",
@@ -249,6 +252,7 @@ export function CrsTaxCostTrace() {
   const year = Number(params.get("year") ?? new Date().getFullYear() - 1);
   const schemeKey = normalizeSchemeKey(params.get("scheme_key"));
   const lang: Lang = params.get("lang") === "en" ? "en" : "zh";
+  const offsetDividends = params.get("dividend_offset") === "1";
   const t = copy[lang];
   const [showTaxReport, setShowTaxReport] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
@@ -267,6 +271,7 @@ export function CrsTaxCostTrace() {
   const reportQuery = useQuery({
     queryKey: ["tax-report", year],
     queryFn: () => fetchTaxReport(year),
+    select: offsetDividends ? applyDividendOffset : undefined,
   });
 
   const scheme = reportQuery.data?.schemes.find((item) => item.scheme_key === schemeKey) ?? null;
@@ -298,7 +303,7 @@ export function CrsTaxCostTrace() {
         <div>
           <button
             type="button"
-            onClick={() => navigate(`/crs-tax?year=${year}&scheme_key=${encodeURIComponent(schemeKey)}&lang=${lang}`)}
+            onClick={() => navigate(`/crs-tax?year=${year}&scheme_key=${encodeURIComponent(schemeKey)}&lang=${lang}${offsetDividends ? "&dividend_offset=1" : ""}`)}
             className="no-print mb-4 rounded-md border border-white/[0.08] bg-white/[0.03] px-3 py-2 font-mono text-xs text-[var(--text-secondary)] transition-colors hover:border-white/[0.16]"
           >
             {t.back}
@@ -333,6 +338,7 @@ export function CrsTaxCostTrace() {
         <MiniStat label={t.positiveGain} value={money(positiveGainCny)} />
         <MiniStat label={t.negativeGain} value={money(negativeGainCny)} />
         {scheme?.loss_policy !== "per_sale" && <MiniStat label={t.actualLossOffset} value={money(lossOffsetCny)} />}
+        {offsetDividends && <MiniStat label={t.dividendLossOffset} value={money(scheme?.dividend_loss_offset_cny)} />}
         <MiniStat label={t.taxDue} value={money(scheme?.tax_due_cny)} />
       </section>
 
@@ -673,6 +679,9 @@ function ChinaUsTaxReport({ report, scheme, rows }: { report: TaxReport; scheme:
             {scheme.loss_policy !== "per_sale" && <ReportSplit label="实际抵扣亏损" value={money(lossOffsetCny)} />}
             <ReportSplit label="资本应税收益" value={money(scheme.capital_taxable_gain_cny)} />
             <ReportSplit label="资本税额 20%" value={money(scheme.capital_tax_cny)} />
+            {scheme.dividend_loss_offset_cny != null && (
+              <ReportSplit label="股息抵扣亏损（待税务确认）" value={money(scheme.dividend_loss_offset_cny)} accent="amber" />
+            )}
             <ReportSplit label="股息税额 20%" value={money(scheme.dividend_tax_cny)} />
             <ReportSplit label="境外税抵免使用" value={`-${money(scheme.foreign_tax_credit_used_cny)}`} />
             <ReportSplit label="预计应补税额" value={money(scheme.tax_due_cny)} accent="cyan" />
@@ -883,6 +892,7 @@ function FormDividendPart({ report, scheme }: { report: TaxReport; scheme: TaxSc
               <td className="px-3 py-3 text-right">{money(dividendTax)}</td>
               <td className="px-3 py-3 text-[var(--text-secondary)]">
                 境外已缴税 {money(foreignTaxPaid)}，整体抵免使用 {money(scheme.foreign_tax_credit_used_cny)}
+                {Boolean(scheme.dividend_loss_offset_cny) && `；税额已按抵扣亏损 ${money(scheme.dividend_loss_offset_cny)} 后计算`}
               </td>
             </tr>
           </tbody>

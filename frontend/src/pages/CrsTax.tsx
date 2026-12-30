@@ -7,6 +7,7 @@ import { fetchCollectJobs } from "@/api/collect";
 import { fetchTaxRaw, fetchTaxReport, triggerTaxCollect } from "@/api/tax";
 import type { TaxScheme } from "@/api/types";
 import { GlassCard } from "@/components/cards/GlassCard";
+import { applyDividendOffset } from "@/lib/dividendOffset";
 import { toNumber } from "@/lib/format";
 import { summarizeProfit } from "@/lib/profitByCategory";
 
@@ -81,6 +82,12 @@ type CopyKey =
   | "calculationRules"
   | "costMethodRule"
   | "lossPolicyRule"
+  | "dividendOffsetOff"
+  | "dividendOffsetOn"
+  | "dividendOffsetLabel"
+  | "dividendOffsetUsed"
+  | "dividendOffsetNone"
+  | "dividendOffsetWarning"
   | "taxableRule"
   | "noReportData"
   | "proceeds"
@@ -217,6 +224,12 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     calculationRules: "Calculation rules",
     costMethodRule: "Cost matching",
     lossPolicyRule: "Loss offset",
+    dividendOffsetOff: "Losses do not offset dividends",
+    dividendOffsetOn: "Losses offset dividends",
+    dividendOffsetLabel: "Dividend offset",
+    dividendOffsetUsed: "Loss used against dividends",
+    dividendOffsetNone: "No unused loss is left under this scheme, so the tax does not change.",
+    dividendOffsetWarning: "Dividends and property transfers are separate income categories and normally cannot offset each other. Confirm with the tax authority before filing.",
     taxableRule: "Taxable gain",
     noReportData: "No report data",
     proceeds: "Proceeds",
@@ -353,6 +366,12 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     calculationRules: "计算逻辑",
     costMethodRule: "成本匹配",
     lossPolicyRule: "亏损抵扣",
+    dividendOffsetOff: "股息不抵扣亏损",
+    dividendOffsetOn: "股息可抵扣亏损",
+    dividendOffsetLabel: "股息抵扣",
+    dividendOffsetUsed: "用于抵扣股息的亏损",
+    dividendOffsetNone: "当前方案没有剩余亏损可抵扣股息，税额不变。",
+    dividendOffsetWarning: "股息和财产转让是两类所得，一般不能互相抵扣。申报前请向税务机关确认。",
     taxableRule: "应税规则",
     noReportData: "暂无报告数据",
     proceeds: "卖出收入",
@@ -709,6 +728,7 @@ export function CrsTax() {
   const [expandedRawLink, setExpandedRawLink] = useState<ExpandedRawLink>(null);
   const [showSchemeComparison, setShowSchemeComparison] = useState(false);
   const [selectedSchemeKey, setSelectedSchemeKey] = useState(() => normalizeSchemeKey(urlParams.get("scheme_key")));
+  const [offsetDividends, setOffsetDividends] = useState(urlParams.get("dividend_offset") === "1");
   const [collectStartedAt, setCollectStartedAt] = useState<number | null>(null);
   const [collectProgress, setCollectProgress] = useState(0);
   const [longbridgeTokenInput, setLongbridgeTokenInput] = useState("");
@@ -716,6 +736,7 @@ export function CrsTax() {
   const reportQuery = useQuery({
     queryKey: ["tax-report", year],
     queryFn: () => fetchTaxReport(year),
+    select: offsetDividends ? applyDividendOffset : undefined,
     refetchInterval: 60_000,
   });
   const collectJobsQuery = useQuery({
@@ -742,6 +763,11 @@ export function CrsTax() {
       nextParams.set("scheme_key", selectedSchemeKey);
       changed = true;
     }
+    if ((nextParams.get("dividend_offset") === "1") !== offsetDividends) {
+      if (offsetDividends) nextParams.set("dividend_offset", "1");
+      else nextParams.delete("dividend_offset");
+      changed = true;
+    }
     if (nextParams.get("lang") !== lang) {
       nextParams.set("lang", lang);
       changed = true;
@@ -749,7 +775,7 @@ export function CrsTax() {
     if (changed) {
       setUrlParams(nextParams, { replace: true });
     }
-  }, [lang, selectedSchemeKey, setUrlParams, urlParams, year]);
+  }, [lang, offsetDividends, selectedSchemeKey, setUrlParams, urlParams, year]);
 
   const rawLimit = rawPageSize === "all" ? rawAllPageSize : rawPageSize;
   const rawOffset = rawPageSize === "all" ? 0 : rawPage * rawLimit;
@@ -1132,6 +1158,16 @@ export function CrsTax() {
                       </option>
                     ))}
                   </select>
+                  <select
+                    aria-label={t("dividendOffsetLabel")}
+                    value={offsetDividends ? "on" : "off"}
+                    onChange={(event) => setOffsetDividends(event.target.value === "on")}
+                    disabled={!sortedSchemes.length}
+                    className="min-w-[170px] rounded-md border border-white/[0.08] bg-[#111118] px-3 py-2 font-mono text-sm text-[var(--text-primary)] outline-none transition-colors hover:border-white/[0.16] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <option value="off">{t("dividendOffsetOff")}</option>
+                    <option value="on">{t("dividendOffsetOn")}</option>
+                  </select>
                   <button
                     type="button"
                     onClick={() => collectMutation.mutate()}
@@ -1222,7 +1258,7 @@ export function CrsTax() {
                     navigate(
                       `/crs-tax/cost-trace?year=${year}&scheme_key=${encodeURIComponent(
                         best.scheme_key,
-                      )}&lang=${lang}`,
+                      )}&lang=${lang}${offsetDividends ? "&dividend_offset=1" : ""}`,
                     )
                   }
                   className="rounded-md border border-[var(--cyan)]/40 bg-[var(--cyan)]/10 px-3 py-2 font-mono text-xs text-[var(--cyan)] transition-colors hover:border-[var(--cyan)]/70"
@@ -1234,6 +1270,15 @@ export function CrsTax() {
 
             <div className="mt-5 space-y-2">
               <ResultRow label={t("capitalTaxFormula")} value={money(best?.capital_tax_cny)} />
+              {offsetDividends && best && (
+                <>
+                  <ResultRow label={t("dividendOffsetUsed")} value={money(best.dividend_loss_offset_cny)} />
+                  <p className="font-mono text-[11px] leading-5 text-[var(--amber)]">
+                    {!best.dividend_loss_offset_cny && `${t("dividendOffsetNone")} `}
+                    {t("dividendOffsetWarning")}
+                  </p>
+                </>
+              )}
               <ResultRow label={t("dividendTaxFormula")} value={money(best?.dividend_tax_cny)} />
               <ResultRow label={t("creditFormula")} value={`-${money(best?.foreign_tax_credit_used_cny)}`} />
               <ResultRow label={t("amountDueFormula")} value={money(best?.tax_due_cny)} accent />
@@ -1462,7 +1507,7 @@ export function CrsTax() {
                         navigate(
                           `/crs-tax/cost-trace?year=${year}&scheme_key=${encodeURIComponent(
                             scheme.scheme_key,
-                          )}&lang=${lang}`,
+                          )}&lang=${lang}${offsetDividends ? "&dividend_offset=1" : ""}`,
                         )
                       }
                       className="group relative inline-flex cursor-pointer items-center border-b border-dotted border-[var(--cyan)]/70 text-left text-[var(--text-primary)] transition-colors hover:text-[var(--cyan)]"
