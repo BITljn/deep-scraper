@@ -1,10 +1,19 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings
 
 
-ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+def _env_file() -> Path:
+    # 部署时安装目录会整个替换，配置必须放在 TARCO_HOME/conf 才能保留。
+    home = os.environ.get("TARCO_HOME")
+    if home:
+        return Path(home) / "conf" / "backend.env"
+    return Path(__file__).resolve().parents[1] / ".env"
+
+
+ENV_FILE = _env_file()
 
 
 class Settings(BaseSettings):
