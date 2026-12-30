@@ -17,11 +17,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.analysis.tax_calculator import (
     FxBook, _dedupe_cashflows, build_tax_report, dividend_flow_kind, dividend_symbol, effective_execution_quantity,
+    load_open_lots, unrealized_position,
 )
 from app.analysis.fx_rates import fetch_and_store_fx_rates
 from app.collectors.tax_collector import TaxCollector
 from app.config import get_settings
 from app.database import async_session, get_db
+from app.longbridge_config import get_longbridge_config
 from app.models import CollectJob, TaxCashFlow, TaxExecution, TaxFxRate, TaxOrder, TaxReportSnapshot
 
 router = APIRouter(prefix="/api/tax", tags=["tax"])
@@ -125,6 +127,49 @@ async def get_tax_report(
     await db.execute(stmt)
     await db.commit()
     return report
+
+
+def _fetch_last_prices(symbols: list[str]) -> dict[str, tuple[Decimal, datetime]]:
+    from longbridge.openapi import QuoteContext
+
+    quotes = QuoteContext(get_longbridge_config()).quote(symbols)
+    return {
+        item.symbol: (Decimal(str(item.last_done)), item.timestamp)
+        for item in quotes if item.last_done
+    }
+
+
+@router.get("/unrealized")
+async def get_unrealized_positions(db: AsyncSession = Depends(get_db)) -> dict:
+    year = datetime.now(timezone.utc).year
+    lots_by_method, fx = await load_open_lots(db, year)
+    symbols = sorted({symbol for lots in lots_by_method.values() for symbol in lots})
+    prices: dict[str, tuple[Decimal, datetime]] = {}
+    if symbols:
+        try:
+            prices = await asyncio.wait_for(asyncio.to_thread(_fetch_last_prices, symbols), timeout=20)
+        except Exception as exc:
+            logger.exception("Failed to fetch Longbridge quotes for open positions")
+            raise HTTPException(status_code=502, detail=f"Longbridge quote request failed: {exc}") from exc
+    methods = {}
+    missing = set()
+    for method, lots_by_symbol in lots_by_method.items():
+        rows = []
+        for symbol, lots in lots_by_symbol.items():
+            rate = fx.rate(lots[0].buy_currency, date(year, 12, 31))
+            if symbol not in prices or not rate:
+                missing.add(symbol)
+                continue
+            price, quoted_at = prices[symbol]
+            rows.append({
+                "symbol": symbol,
+                "price": str(price),
+                "currency": lots[0].buy_currency,
+                "quoted_at": quoted_at.isoformat(),
+                **unrealized_position(lots, price, rate),
+            })
+        methods[method] = rows
+    return {"year": year, "methods": methods, "missing_symbols": sorted(missing)}
 
 
 @router.post("/fx-rates/import", response_model=FxImportResponse)

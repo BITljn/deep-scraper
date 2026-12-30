@@ -18,6 +18,9 @@ US_OPTION = re.compile(r"(?P<underlying>[A-Z.]+)(?P<expiry>\d{6})(?P<kind>[CP])(
 EXERCISE_BUY_STOCK = "Exercise Stock Option (Buy Stock)"
 
 
+COST_METHODS = ("fifo", "lifo", "weighted_average", "highest_cost")
+
+
 @dataclass
 class SaleGain:
     symbol: str
@@ -158,15 +161,8 @@ class FxBook:
         return best
 
 
-async def build_tax_report(
-    db: AsyncSession,
-    year: int,
-    filing_month: int,
-) -> dict:
-    start = datetime(year, 1, 1, tzinfo=timezone.utc)
-    end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+async def _load_trades(db: AsyncSession) -> tuple[list[TaxExecution], dict[str, TaxOrder], dict[str, Decimal]]:
     all_start = datetime(2010, 1, 1, tzinfo=timezone.utc)
-
     executions = (
         await db.execute(select(TaxExecution).where(TaxExecution.trade_done_at >= all_start).order_by(
             TaxExecution.trade_done_at, TaxExecution.id,
@@ -181,6 +177,52 @@ async def build_tax_report(
         fee_rows = (await db.execute(select(TaxOrderFee).where(TaxOrderFee.order_id.in_(order_ids)))).scalars().all()
         for fee in fee_rows:
             fees_by_order[fee.order_id] += abs(_dec(fee.amount))
+    return executions, orders, fees_by_order
+
+
+async def load_open_lots(db: AsyncSession, year: int) -> tuple[dict[str, dict[str, list[Lot]]], FxBook]:
+    """返回各成本方法下的未卖出批次，按该方法的卖出顺序排列。"""
+    executions, orders, fees_by_order = await _load_trades(db)
+    fx = FxBook(list((await db.execute(select(TaxFxRate))).scalars().all()))
+    by_method: dict[str, dict[str, list[Lot]]] = {}
+    for cost_method in COST_METHODS:
+        open_lots: dict[str, list[Lot]] = {}
+        _calculate_sales(
+            executions, orders, fees_by_order, fx, year, cost_method, date(year, 12, 31), open_lots=open_lots,
+        )
+        by_method[cost_method] = open_lots
+    return by_method, fx
+
+
+def unrealized_position(lots: list[Lot], price: Decimal, rate: Decimal) -> dict:
+    """按卖出顺序逐批累计，找出实现亏损最多时的卖出股数。不含卖出费用。"""
+    quantity = cost = gain = sold = ZERO
+    harvest_gain = harvest_quantity = ZERO
+    for lot in lots:
+        quantity += lot.quantity
+        cost += lot.total_cost_cny
+        gain += price * rate * lot.quantity - lot.total_cost_cny
+        sold += lot.quantity
+        if gain < harvest_gain:
+            harvest_gain, harvest_quantity = gain, sold
+    return {
+        "quantity": str(_q(quantity)),
+        "cost_cny": str(_q(cost)),
+        "value_cny": str(_q(price * rate * quantity)),
+        "unrealized_cny": str(_q(gain)),
+        "harvest_loss_cny": str(_q(-harvest_gain)),
+        "harvest_quantity": str(_q(harvest_quantity)),
+    }
+
+
+async def build_tax_report(
+    db: AsyncSession,
+    year: int,
+    filing_month: int,
+) -> dict:
+    start = datetime(year, 1, 1, tzinfo=timezone.utc)
+    end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+    executions, orders, fees_by_order = await _load_trades(db)
 
     imported_cashflows = _dedupe_cashflows(
         (
@@ -199,7 +241,7 @@ async def build_tax_report(
     schemes = []
     short_options: list[dict] = []
     option_assignments: list[dict] = []
-    for cost_method in ["fifo", "lifo", "weighted_average", "highest_cost"]:
+    for cost_method in COST_METHODS:
         sales = _calculate_sales(
             executions, orders, fees_by_order, fx, year, cost_method, tax_rate_date,
             short_options=short_options if cost_method == "fifo" else None,
@@ -382,6 +424,7 @@ def _calculate_sales(
     short_options: list[dict] | None = None,
     assignments_by_trade: dict[str, str] | None = None,
     option_assignments: list[dict] | None = None,
+    open_lots: dict[str, list[Lot]] | None = None,
 ) -> list[SaleGain]:
     start = datetime(year, 1, 1, tzinfo=timezone.utc)
     end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
@@ -535,6 +578,20 @@ def _calculate_sales(
                     matches=matches,
                 )
             )
+    if open_lots is not None:
+        for symbol, entries in sorted(lots.items()):
+            remaining_lots = [lot for lot in entries if lot.quantity > ZERO]
+            if not remaining_lots:
+                continue
+            if cost_method == "weighted_average":
+                average = weighted_cost[symbol] / weighted_qty[symbol]
+                for lot in remaining_lots:
+                    lot.total_cost_cny = average * lot.quantity
+            elif cost_method == "lifo":
+                remaining_lots.reverse()
+            elif cost_method == "highest_cost":
+                remaining_lots.sort(key=lambda lot: lot.unit_cost, reverse=True)
+            open_lots[symbol] = remaining_lots
     if short_options is not None:
         as_of = min(datetime.now(timezone.utc).date(), tax_rate_date)
         for symbol, entries in sorted(short_lots.items()):

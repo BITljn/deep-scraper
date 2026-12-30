@@ -1,10 +1,15 @@
 import { client } from "./client";
-import type { TaxRawResponse, TaxReport } from "./types";
+import type { TaxRawResponse, TaxReport, UnrealizedReport } from "./types";
 
 export async function fetchTaxReport(year: number, filingMonth = 6): Promise<TaxReport> {
   const { data } = await client.get<TaxReport>("/tax/report", {
     params: { year, filing_month: filingMonth },
   });
+  return data;
+}
+
+export async function fetchUnrealizedPositions(): Promise<UnrealizedReport> {
+  const { data } = await client.get<UnrealizedReport>("/tax/unrealized");
   return data;
 }
 

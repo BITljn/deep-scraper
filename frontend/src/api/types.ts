@@ -157,6 +157,25 @@ export interface CollectJob {
   created_at: string;
 }
 
+export interface UnrealizedPosition {
+  symbol: string;
+  price: string;
+  currency: string;
+  quoted_at: string;
+  quantity: string;
+  cost_cny: string;
+  value_cny: string;
+  unrealized_cny: string;
+  harvest_loss_cny: string;
+  harvest_quantity: string;
+}
+
+export interface UnrealizedReport {
+  year: number;
+  methods: Record<string, UnrealizedPosition[]>;
+  missing_symbols: string[];
+}
+
 export interface TaxScheme {
   scheme_key: string;
   cost_method: string;

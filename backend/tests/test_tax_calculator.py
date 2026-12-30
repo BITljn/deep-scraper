@@ -12,6 +12,7 @@ from app.analysis.tax_calculator import (
     _calculate_sales,
     _dedupe_cashflows,
     _match_put_assignments,
+    unrealized_position,
     _scheme_from_sales,
 )
 from app.models import TaxCashFlow, TaxExecution, TaxFxRate, TaxOrder
@@ -607,3 +608,47 @@ def test_money_market_cashflows_are_summarized_separately() -> None:
     assert result["redemption_cny"] == Decimal("756.00")
     assert result["net_cashflow_cny"] == Decimal("-36.00")
     assert result["transaction_count"] == 3
+
+
+def _open_lots(cost_method: str) -> list:
+    executions = [
+        _execution("t1", "b1", "ABC.US", "2025-01-02T10:00:00", "10", "10"),
+        _execution("t2", "b2", "ABC.US", "2025-02-02T10:00:00", "30", "10"),
+        _execution("t3", "b3", "ABC.US", "2025-03-02T10:00:00", "20", "10"),
+        _execution("t4", "s1", "ABC.US", "2025-04-02T10:00:00", "25", "5"),
+    ]
+    orders = {
+        "b1": _order("b1", "ABC.US", "Buy", "10"),
+        "b2": _order("b2", "ABC.US", "Buy", "10"),
+        "b3": _order("b3", "ABC.US", "Buy", "10"),
+        "s1": _order("s1", "ABC.US", "Sell", "5"),
+    }
+    open_lots: dict = {}
+    _calculate_sales(executions, orders, {}, _fx(), 2025, cost_method, date(2026, 5, 31), open_lots=open_lots)
+    return open_lots["ABC.US"]
+
+
+def test_open_lots_follow_each_methods_sale_order() -> None:
+    def summary(method: str) -> list:
+        return [(lot.unit_cost / Decimal("7.20"), lot.quantity) for lot in _open_lots(method)]
+
+    assert summary("fifo") == [(10, 5), (30, 10), (20, 10)]
+    assert summary("lifo") == [(20, 5), (30, 10), (10, 10)]
+    assert summary("highest_cost") == [(30, 5), (20, 10), (10, 10)]
+    assert summary("weighted_average") == [(20, 5), (20, 10), (20, 10)]
+
+
+def test_unrealized_position_finds_quantity_with_the_largest_loss() -> None:
+    # 整体浮盈，但高成本批次仍有亏损可以先实现。
+    row = unrealized_position(_open_lots("highest_cost"), Decimal("22"), Decimal("7.20"))
+
+    assert Decimal(row["unrealized_cny"]) == Decimal("720")
+    assert Decimal(row["harvest_loss_cny"]) == Decimal("288")
+    assert Decimal(row["harvest_quantity"]) == Decimal("5")
+
+
+def test_unrealized_position_includes_gains_that_must_be_sold_first() -> None:
+    row = unrealized_position(_open_lots("fifo"), Decimal("12"), Decimal("7.20"))
+
+    assert Decimal(row["harvest_loss_cny"]) == Decimal("1800")
+    assert Decimal(row["harvest_quantity"]) == Decimal("25")

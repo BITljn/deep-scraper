@@ -4,8 +4,8 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { updateLongbridgeToken } from "@/api/admin";
 import { fetchCollectJobs } from "@/api/collect";
-import { fetchTaxRaw, fetchTaxReport, triggerTaxCollect } from "@/api/tax";
-import type { TaxScheme } from "@/api/types";
+import { fetchTaxRaw, fetchTaxReport, fetchUnrealizedPositions, triggerTaxCollect } from "@/api/tax";
+import type { TaxScheme, UnrealizedPosition } from "@/api/types";
 import { GlassCard } from "@/components/cards/GlassCard";
 import { applyDividendOffset } from "@/lib/dividendOffset";
 import { toNumber } from "@/lib/format";
@@ -84,6 +84,20 @@ type CopyKey =
   | "costMethodRule"
   | "lossPolicyRule"
   | "harvestTitle"
+  | "positionsTitle"
+  | "positionsSymbol"
+  | "positionsQuantity"
+  | "positionsPrice"
+  | "positionsUnrealized"
+  | "positionsSell"
+  | "positionsLoss"
+  | "positionsTotal"
+  | "positionsSaving"
+  | "positionsLoading"
+  | "positionsError"
+  | "positionsEmpty"
+  | "positionsMissing"
+  | "positionsNote"
   | "harvestLoss"
   | "harvestSaved"
   | "harvestAfter"
@@ -232,6 +246,20 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     calculationRules: "Calculation rules",
     costMethodRule: "Cost matching",
     lossPolicyRule: "Loss offset",
+    positionsTitle: "Unrealized loss by holding",
+    positionsSymbol: "Symbol",
+    positionsQuantity: "Held",
+    positionsPrice: "Last price",
+    positionsUnrealized: "Unrealized P/L",
+    positionsSell: "Shares to sell",
+    positionsLoss: "Loss realized",
+    positionsTotal: "Total available loss",
+    positionsSaving: "Estimated tax saved",
+    positionsLoading: "Loading quotes...",
+    positionsError: "Quotes unavailable",
+    positionsEmpty: "No open holdings.",
+    positionsMissing: "No price or FX rate",
+    positionsNote: "Shares to sell is the quantity that realizes the largest loss under the selected cost method. Prices are the latest regular-session trades from Longbridge; selling fees are excluded. This is a calculation, not advice to sell.",
     harvestTitle: "Tax-loss harvesting room",
     harvestLoss: "Net loss still to realize this year",
     harvestSaved: "Tax saved",
@@ -381,6 +409,20 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     calculationRules: "计算逻辑",
     costMethodRule: "成本匹配",
     lossPolicyRule: "亏损抵扣",
+    positionsTitle: "持仓浮亏",
+    positionsSymbol: "标的",
+    positionsQuantity: "持仓",
+    positionsPrice: "现价",
+    positionsUnrealized: "浮动盈亏",
+    positionsSell: "可卖股数",
+    positionsLoss: "可实现亏损",
+    positionsTotal: "可实现亏损合计",
+    positionsSaving: "预计可少缴税额",
+    positionsLoading: "正在获取行情...",
+    positionsError: "行情获取失败",
+    positionsEmpty: "没有持仓。",
+    positionsMissing: "缺少现价或汇率",
+    positionsNote: "\"可卖股数\"是按所选成本方法卖出时，实现亏损最多的股数。现价取自长桥盘中最新成交，未计卖出费用。这是测算，不是卖出建议。",
     harvestTitle: "节税亏损额度",
     harvestLoss: "今年还需实现的净亏损",
     harvestSaved: "可少缴税额",
@@ -760,6 +802,13 @@ export function CrsTax() {
     queryFn: () => fetchTaxReport(year),
     select: offsetDividends ? applyDividendOffset : undefined,
     refetchInterval: 60_000,
+  });
+  const unrealizedQuery = useQuery({
+    queryKey: ["tax-unrealized"],
+    queryFn: fetchUnrealizedPositions,
+    enabled: year === currentYear,
+    staleTime: 60_000,
+    retry: false,
   });
   const collectJobsQuery = useQuery({
     queryKey: ["collect-jobs"],
@@ -1316,6 +1365,24 @@ export function CrsTax() {
         </div>
       </section>
 
+      {best && year === currentYear && (
+        <GlassCard className="p-4">
+          <p className="font-heading text-sm font-semibold text-[var(--text-primary)]">{t("positionsTitle")}</p>
+          {unrealizedQuery.data ? (
+            <UnrealizedTable
+              rows={unrealizedQuery.data.methods[best.cost_method] ?? []}
+              missing={unrealizedQuery.data.missing_symbols}
+              harvest={calculateLossHarvest(best, offsetDividends)}
+              t={t}
+            />
+          ) : (
+            <p className="mt-2 break-words font-mono text-xs text-[var(--text-secondary)]">
+              {unrealizedQuery.isError ? `${t("positionsError")}: ${unrealizedQuery.error.message}` : t("positionsLoading")}
+            </p>
+          )}
+        </GlassCard>
+      )}
+
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.2fr)_minmax(340px,0.8fr)]">
         <GlassCard className="p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1747,6 +1814,67 @@ function LossHarvestPanel({ harvest, usdRate, t }: {
       )}
       <p className="mt-2 font-mono text-[11px] leading-5 text-[var(--text-secondary)]">{t("harvestNote")}</p>
     </div>
+  );
+}
+
+function UnrealizedTable({ rows, missing, harvest, t }: {
+  rows: UnrealizedPosition[];
+  missing: string[];
+  harvest: ReturnType<typeof calculateLossHarvest>;
+  t: (key: CopyKey) => string;
+}) {
+  const sorted = [...rows].sort((a, b) => toNumber(b.harvest_loss_cny) - toNumber(a.harvest_loss_cny));
+  const total = rows.reduce((sum, row) => sum + toNumber(row.harvest_loss_cny), 0);
+  const saving = Math.min(total, harvest.lossCny) * 0.2;
+  return (
+    <>
+      {!rows.length && <p className="mt-2 font-mono text-xs text-[var(--text-secondary)]">{t("positionsEmpty")}</p>}
+      {rows.length > 0 && (
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full whitespace-nowrap text-right font-mono text-xs text-[var(--text-primary)]">
+            <thead className="text-[var(--text-secondary)]">
+              <tr>
+                <th className="py-2 pr-4 text-left font-normal">{t("positionsSymbol")}</th>
+                <th className="py-2 pr-4 font-normal">{t("positionsQuantity")}</th>
+                <th className="py-2 pr-4 font-normal">{t("positionsPrice")}</th>
+                <th className="py-2 pr-4 font-normal">{t("positionsUnrealized")}</th>
+                <th className="py-2 pr-4 font-normal">{t("positionsSell")}</th>
+                <th className="py-2 font-normal">{t("positionsLoss")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sorted.map((row) => {
+                const unrealized = toNumber(row.unrealized_cny);
+                const loss = toNumber(row.harvest_loss_cny);
+                return (
+                  <tr key={row.symbol} className="border-t border-white/[0.06]">
+                    <td className="py-2 pr-4 text-left">{row.symbol}</td>
+                    <td className="py-2 pr-4">{compactDecimal(row.quantity)}</td>
+                    <td className="py-2 pr-4">{compactDecimal(row.price)} {row.currency}</td>
+                    <td className={`py-2 pr-4 ${unrealized < 0 ? "text-[var(--red)]" : "text-[var(--green)]"}`}>
+                      {unrealized < 0 ? `-${money(-unrealized)}` : money(unrealized)}
+                    </td>
+                    <td className="py-2 pr-4">{loss > 0 ? compactDecimal(row.harvest_quantity) : "-"}</td>
+                    <td className="py-2 font-semibold">{loss > 0 ? money(loss) : "-"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div className="mt-3 space-y-2">
+            <ResultRow label={t("positionsTotal")} value={money(total)} />
+            <ResultRow label={t("positionsSaving")} value={money(saving)} accent />
+          </div>
+          {!harvest.usable && (
+            <p className="mt-2 font-mono text-xs leading-5 text-[var(--amber)]">{t("harvestUnusable")}</p>
+          )}
+        </div>
+      )}
+      {missing.length > 0 && (
+        <p className="mt-2 font-mono text-xs text-[var(--amber)]">{t("positionsMissing")}: {missing.join(", ")}</p>
+      )}
+      <p className="mt-2 font-mono text-[11px] leading-5 text-[var(--text-secondary)]">{t("positionsNote")}</p>
+    </>
   );
 }
 
