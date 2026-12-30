@@ -9,6 +9,7 @@ import re
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.analysis.fx_rates import MANUAL_SOURCE
 from app.models import TaxCashFlow, TaxExecution, TaxFxRate, TaxOrder, TaxOrderFee
 
 TAX_RATE = Decimal("0.20")
@@ -281,6 +282,10 @@ async def build_tax_report(
     tax_fx_rates = {}
     tax_fx_rate_dates = {}
     estimated_tax_fx_rates = []
+    manual_tax_fx_rates = sorted(
+        row.currency.upper() for row in fx_rows
+        if row.rate_date == tax_rate_date and row.source == MANUAL_SOURCE
+    )
     for currency in sorted(tax_currencies):
         rate = fx.rate(currency, tax_rate_date)
         if rate != ZERO:
@@ -294,7 +299,7 @@ async def build_tax_report(
 
     unmatched_lots = _collect_unmatched_lots(schemes)
     pending_option_settlement = any(row["status"] == "settlement_pending" for row in short_options)
-    needs_review = fx.missing or fx.estimated or unmatched_lots or pending_option_settlement or option_assignments
+    needs_review = fx.missing or fx.estimated or manual_tax_fx_rates or unmatched_lots or pending_option_settlement or option_assignments
     status = "incomplete" if needs_review else "complete"
     return {
         "year": year,
@@ -305,6 +310,7 @@ async def build_tax_report(
         "tax_fx_rates": tax_fx_rates,
         "tax_fx_rate_dates": tax_fx_rate_dates,
         "estimated_fx_rates": sorted(estimated_tax_fx_rates),
+        "manual_fx_rates": manual_tax_fx_rates,
         "annual_sell_amount_cny": str(_q(annual_sell_amount_cny)),
         "annual_trade_amounts": annual_trade_amounts,
         "position_quantities": {symbol: str(_q(quantity)) for symbol, quantity in position_quantities.items()},

@@ -7,6 +7,7 @@ import { fetchCollectJobs } from "@/api/collect";
 import { fetchTaxRaw, fetchTaxReport, fetchUnrealizedPositions, triggerTaxCollect } from "@/api/tax";
 import type { TaxScheme, UnrealizedPosition } from "@/api/types";
 import { GlassCard } from "@/components/cards/GlassCard";
+import { YearEndRateEditor } from "@/components/cards/YearEndRateEditor";
 import { applyDividendOffset } from "@/lib/dividendOffset";
 import { toNumber } from "@/lib/format";
 import { calculateLossHarvest } from "@/lib/lossHarvest";
@@ -145,6 +146,7 @@ type CopyKey =
   | "fxRate"
   | "estimatedFxRate"
   | "noFxRate"
+  | "manualFxRate"
   | "fxSource"
   | "incomeSplit"
   | "capitalTax"
@@ -309,6 +311,7 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     fxRate: "CNY midpoint",
     estimatedFxRate: "Using prior year-end",
     noFxRate: "No year-end midpoint rate",
+    manualFxRate: "Set manually",
     fxSource: "Uses the tax-year Dec 31 RMB midpoint; before year-end data exists, uses the prior year-end midpoint.",
     incomeSplit: "Income split",
     capitalTax: "Capital tax",
@@ -471,6 +474,7 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     fxRate: "人民币中间价",
     estimatedFxRate: "暂用上一年年末",
     noFxRate: "暂无年度中间价",
+    manualFxRate: "手动设置",
     fxSource: "按年度境外所得申报口径，使用纳税年度 12 月 31 日人民币汇率中间价；本年度年末价未生成前，暂用上一年 12 月 31 日中间价。",
     incomeSplit: "所得拆分",
     capitalTax: "资本税额",
@@ -1477,6 +1481,9 @@ export function CrsTax() {
                   </span>
                   <span className="text-right text-[var(--text-primary)]">
                     <span>{formatFxRate(rate)}</span>
+                    {report?.manual_fx_rates?.includes(currency) ? (
+                      <span className="block text-[11px] text-[var(--amber)]">{t("manualFxRate")}</span>
+                    ) : null}
                     {isEstimated && usedDate ? (
                       <span className="block text-[11px] text-[var(--amber)]">
                         {t("estimatedFxRate")} {usedDate}
@@ -1491,6 +1498,7 @@ export function CrsTax() {
                 {t("noFxRate")}
               </div>
             )}
+            {report ? <YearEndRateEditor key={year} report={report} lang={lang} /> : null}
             <p className="border-t border-white/[0.06] pt-3 text-[var(--text-secondary)]">
               {t("fxSource")}
             </p>

@@ -7,11 +7,12 @@ import logging
 import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel
-from sqlalchemy import func, or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,7 +20,7 @@ from app.analysis.tax_calculator import (
     FxBook, _dedupe_cashflows, build_tax_report, dividend_flow_kind, dividend_symbol, effective_execution_quantity,
     load_open_lots, unrealized_position,
 )
-from app.analysis.fx_rates import fetch_and_store_fx_rates
+from app.analysis.fx_rates import MANUAL_SOURCE, fetch_and_store_fx_rates, upsert_rate_statement
 from app.collectors.tax_collector import TaxCollector
 from app.config import get_settings
 from app.database import async_session, get_db
@@ -222,6 +223,46 @@ async def fetch_fx_rates(
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"FX source request failed: {exc}") from exc
     return FxFetchResponse(**result)
+
+
+class YearEndFxBody(BaseModel):
+    year: int = Field(ge=2010, le=2100)
+    currency: Literal["USD", "HKD"]
+    cny_rate: Decimal = Field(gt=0, lt=100, decimal_places=8)
+
+
+@router.put("/fx-rates/year-end")
+async def set_year_end_fx_rate(body: YearEndFxBody, db: AsyncSession = Depends(get_db)) -> dict:
+    rate_date = date(body.year, 12, 31)
+    source = (await db.execute(select(TaxFxRate.source).where(
+        TaxFxRate.rate_date == rate_date, TaxFxRate.currency == body.currency,
+    ))).scalar_one_or_none()
+    if source is not None and source != MANUAL_SOURCE:
+        raise HTTPException(status_code=409, detail="Official year-end rate already exists")
+    # 手动值要能改自己，所以这里不用带保护条件的 upsert。
+    if source is None:
+        await db.execute(upsert_rate_statement(rate_date, body.currency, body.cny_rate, MANUAL_SOURCE))
+    else:
+        await db.execute(update(TaxFxRate).where(
+            TaxFxRate.rate_date == rate_date, TaxFxRate.currency == body.currency,
+        ).values(cny_rate=body.cny_rate))
+    await db.commit()
+    return {"rate_date": rate_date, "currency": body.currency, "cny_rate": str(body.cny_rate)}
+
+
+@router.delete("/fx-rates/year-end")
+async def clear_year_end_fx_rate(
+    year: int = Query(..., ge=2010, le=2100),
+    currency: Literal["USD", "HKD"] = Query(...),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    result = await db.execute(delete(TaxFxRate).where(
+        TaxFxRate.rate_date == date(year, 12, 31),
+        TaxFxRate.currency == currency,
+        TaxFxRate.source == MANUAL_SOURCE,
+    ))
+    await db.commit()
+    return {"deleted": result.rowcount}
 
 
 @router.get("/raw")

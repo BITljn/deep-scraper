@@ -74,3 +74,11 @@ export async function fetchTaxFxRates(input: {
   });
   return data;
 }
+
+export async function setYearEndFxRate(input: { year: number; currency: string; cny_rate: string }): Promise<void> {
+  await client.put("/tax/fx-rates/year-end", input);
+}
+
+export async function clearYearEndFxRate(input: { year: number; currency: string }): Promise<void> {
+  await client.delete("/tax/fx-rates/year-end", { params: input });
+}

@@ -16,6 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.models import TaxFxRate
 
+# 页面手动设置的年末中间价。自动拉取不覆盖它。
+MANUAL_SOURCE = "manual_override"
+
 _PAIR_BY_CURRENCY = {
     "USD": "USD/CNY",
     "HKD": "HKD/CNY",
@@ -88,17 +91,21 @@ async def _upsert_rate(
     cny_rate: Decimal,
     source: str,
 ) -> None:
+    await db.execute(upsert_rate_statement(rate_date, currency, cny_rate, source))
+
+
+def upsert_rate_statement(rate_date: date, currency: str, cny_rate: Decimal, source: str):
     stmt = pg_insert(TaxFxRate).values(
         rate_date=rate_date,
         currency=currency,
         cny_rate=cny_rate,
         source=source,
     )
-    stmt = stmt.on_conflict_do_update(
+    return stmt.on_conflict_do_update(
         index_elements=["rate_date", "currency"],
         set_={"cny_rate": stmt.excluded.cny_rate, "source": stmt.excluded.source},
+        where=TaxFxRate.source != MANUAL_SOURCE,
     )
-    await db.execute(stmt)
 
 
 async def _fetch_pair(client: httpx.AsyncClient, pair: str, start_date: date, end_date: date) -> dict:

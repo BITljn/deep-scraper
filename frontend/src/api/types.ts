@@ -261,6 +261,7 @@ export interface TaxReport {
   tax_fx_rates: Record<string, number | string>;
   tax_fx_rate_dates?: Record<string, string>;
   estimated_fx_rates?: string[];
+  manual_fx_rates?: string[];
   annual_sell_amount_cny: number | string;
   annual_trade_amounts?: {
     year: number;
