@@ -17,6 +17,7 @@ const rawKinds = ["executions", "orders", "cashflows", "dividends", "fx"] as con
 type RawKind = (typeof rawKinds)[number];
 type RawTradeTimeOrder = "asc" | "desc";
 const defaultSchemeKey = "highest_cost:portfolio_net";
+const longbridgeDashboardUrl = "https://open.longbridge.com/dashboard";
 const defaultCostMethod = "highest_cost";
 const defaultLossPolicy = "portfolio_net";
 const methodOptions = ["highest_cost", "lifo", "weighted_average", "fifo"] as const;
@@ -66,6 +67,7 @@ type CopyKey =
   | "collectFailed"
   | "collectErrorTitle"
   | "collectTokenInvalidHint"
+  | "tokenDashboardLink"
   | "tokenRefreshTitle"
   | "tokenRefreshPlaceholder"
   | "tokenRefreshSubmit"
@@ -178,7 +180,8 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     collectComplete: "Collection complete",
     collectFailed: "Collection failed",
     collectErrorTitle: "Failure reason",
-    collectTokenInvalidHint: "Longbridge access token is invalid. Paste a fresh token below, then collect again.",
+    collectTokenInvalidHint: "Longbridge access token is invalid or expired. Get a new one from the Longbridge dashboard, paste it below, then collect again.",
+    tokenDashboardLink: "Open Longbridge dashboard",
     tokenRefreshTitle: "Refresh Longbridge token",
     tokenRefreshPlaceholder: "Paste new access token",
     tokenRefreshSubmit: "Update token",
@@ -291,7 +294,8 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     collectComplete: "采集完成",
     collectFailed: "采集失败",
     collectErrorTitle: "失败原因",
-    collectTokenInvalidHint: "Longbridge access token 无效。请在下方粘贴新 token，然后重新采集。",
+    collectTokenInvalidHint: "Longbridge access token 无效或已过期。请到长桥开放平台查看 API 配置并获取新 token，粘贴到下方后重新采集。",
+    tokenDashboardLink: "打开长桥开放平台",
     tokenRefreshTitle: "更新 Longbridge token",
     tokenRefreshPlaceholder: "粘贴新的 access token",
     tokenRefreshSubmit: "更新 token",
@@ -1102,6 +1106,14 @@ export function CrsTax() {
                             }}
                           >
                             <div className="font-semibold text-[var(--text-primary)]">{t("tokenRefreshTitle")}</div>
+                            <a
+                              href={longbridgeDashboardUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-block break-all text-[var(--cyan)] underline underline-offset-2"
+                            >
+                              {t("tokenDashboardLink")}: {longbridgeDashboardUrl}
+                            </a>
                             <div className="flex flex-col gap-2 sm:flex-row">
                               <input
                                 value={longbridgeTokenInput}
