@@ -8,6 +8,7 @@ import { fetchTaxRaw, fetchTaxReport, triggerTaxCollect } from "@/api/tax";
 import type { TaxScheme } from "@/api/types";
 import { GlassCard } from "@/components/cards/GlassCard";
 import { toNumber } from "@/lib/format";
+import { summarizeProfit } from "@/lib/profitByCategory";
 
 const currentYear = new Date().getFullYear();
 const years = Array.from({ length: 8 }, (_, i) => currentYear - i);
@@ -84,6 +85,19 @@ type CopyKey =
   | "noReportData"
   | "proceeds"
   | "annualSellAmount"
+  | "profitTitle"
+  | "profitCategory"
+  | "profitGain"
+  | "profitLoss"
+  | "profitNet"
+  | "profitCount"
+  | "profitStock"
+  | "profitOption"
+  | "profitDividend"
+  | "profitTotal"
+  | "profitAssigned"
+  | "profitMissingFx"
+  | "profitNote"
   | "annualTradeTitle"
   | "annualTradeYear"
   | "annualTradeBuy"
@@ -207,6 +221,19 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     noReportData: "No report data",
     proceeds: "Proceeds",
     annualSellAmount: "Annual sell amount",
+    profitTitle: "Profit by category",
+    profitCategory: "Category",
+    profitGain: "Gains",
+    profitLoss: "Losses / withheld",
+    profitNet: "Net",
+    profitCount: "Closed trades",
+    profitStock: "Stocks and ETFs",
+    profitOption: "Options",
+    profitDividend: "Dividends",
+    profitTotal: "Total",
+    profitAssigned: "Assigned option premium (not in total)",
+    profitMissingFx: "FX rate unavailable",
+    profitNote: "Realized only, after trading fees, before China tax. Stock and option figures follow the selected cost method.",
     annualTradeTitle: "Trade amount by year",
     annualTradeYear: "Year",
     annualTradeBuy: "Buy",
@@ -330,6 +357,19 @@ const copy: Record<Lang, Record<CopyKey, string>> = {
     noReportData: "暂无报告数据",
     proceeds: "卖出收入",
     annualSellAmount: "全年卖出成交额",
+    profitTitle: "分类盈利汇总",
+    profitCategory: "分类",
+    profitGain: "盈利",
+    profitLoss: "亏损 / 扣费",
+    profitNet: "净盈利",
+    profitCount: "平仓笔数",
+    profitStock: "股票与 ETF",
+    profitOption: "期权",
+    profitDividend: "股息",
+    profitTotal: "合计",
+    profitAssigned: "已指派期权权利金（未计入合计）",
+    profitMissingFx: "缺少折算汇率",
+    profitNote: "只含已实现盈亏，已扣交易费用，未扣境内应补税。股票和期权金额随所选成本方法变化。",
     annualTradeTitle: "年度交易总额",
     annualTradeYear: "年度",
     annualTradeBuy: "买入额",
@@ -1230,6 +1270,7 @@ export function CrsTax() {
             <MiniStat label={t("foreignCredit")} value={money(best?.foreign_tax_credit_used_cny)} />
             <MiniStat label={t("sales")} value={String(best?.sale_count ?? 0)} />
           </div>
+          {best && <ProfitTable summary={summarizeProfit(best, report?.option_assignments)} t={t} />}
           {!!report?.annual_trade_amounts?.length && (
             <div className="mt-5 border-t border-white/[0.06] pt-4">
               <p className="font-heading text-xs font-semibold text-[var(--text-primary)]">{t("annualTradeTitle")}</p>
@@ -1607,6 +1648,58 @@ export function CrsTax() {
         </div>
       </section>
     </motion.div>
+  );
+}
+
+function ProfitTable({ summary, t }: { summary: ReturnType<typeof summarizeProfit>; t: (key: CopyKey) => string }) {
+  const labels = { stock: t("profitStock"), option: t("profitOption"), dividend: t("profitDividend") };
+  const netColor = (value: number) => (value < 0 ? "text-[var(--red)]" : "text-[var(--green)]");
+  const signed = (value: number) => (value < 0 ? `-${money(-value)}` : money(value));
+  return (
+    <div className="mt-5 border-t border-white/[0.06] pt-4">
+      <p className="font-heading text-xs font-semibold text-[var(--text-primary)]">{t("profitTitle")}</p>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full whitespace-nowrap text-right font-mono text-xs text-[var(--text-primary)]">
+          <thead className="text-[var(--text-secondary)]">
+            <tr>
+              <th className="py-2 pr-4 text-left font-normal">{t("profitCategory")}</th>
+              <th className="py-2 pr-4 font-normal">{t("profitGain")}</th>
+              <th className="py-2 pr-4 font-normal">{t("profitLoss")}</th>
+              <th className="py-2 pr-4 font-normal">{t("profitNet")}</th>
+              <th className="py-2 font-normal">{t("profitCount")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {summary.rows.map((row) => (
+              <tr key={row.category} className="border-t border-white/[0.06]">
+                <td className="py-2 pr-4 text-left">{labels[row.category]}</td>
+                <td className="py-2 pr-4">{signed(row.profitCny)}</td>
+                <td className="py-2 pr-4">{signed(row.lossCny)}</td>
+                <td className={`py-2 pr-4 font-semibold ${netColor(row.netCny)}`}>{signed(row.netCny)}</td>
+                <td className="py-2">{row.count ?? "-"}</td>
+              </tr>
+            ))}
+            <tr className="border-t border-white/[0.12] font-semibold">
+              <td className="py-2 pr-4 text-left">{t("profitTotal")}</td>
+              <td className="py-2 pr-4">{signed(summary.total.profitCny)}</td>
+              <td className="py-2 pr-4">{signed(summary.total.lossCny)}</td>
+              <td className={`py-2 pr-4 ${netColor(summary.total.netCny)}`}>{signed(summary.total.netCny)}</td>
+              <td className="py-2" />
+            </tr>
+            {summary.assignedPremiumCount > 0 && (
+              <tr className="border-t border-white/[0.06] text-[var(--text-secondary)]">
+                <td className="py-2 pr-4 text-left" colSpan={3}>{t("profitAssigned")}</td>
+                <td className="py-2 pr-4">
+                  {summary.assignedPremiumCny == null ? t("profitMissingFx") : signed(summary.assignedPremiumCny)}
+                </td>
+                <td className="py-2">{summary.assignedPremiumCount}</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <p className="mt-2 text-[11px] leading-5 text-[var(--text-secondary)]">{t("profitNote")}</p>
+    </div>
   );
 }
 

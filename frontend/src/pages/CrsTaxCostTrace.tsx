@@ -1149,6 +1149,9 @@ function SymbolPnlChart({ rows, dividends, lang }: { rows: SymbolPnlRow[]; divid
               <div key={`${assignment.assigned_at}-${index}`} className="col-span-2">
                 <p className="text-[var(--text-secondary)]">{t.assignmentPremium}</p>
                 <p className={color}>
+                  {assignment.net_premium_cny == null ? t.missingPremiumFx : money(assignment.net_premium_cny)}
+                </p>
+                <p className="text-[var(--text-secondary)]">
                   {compactNumber(netPremium)} {assignment.currency}
                 </p>
               </div>
